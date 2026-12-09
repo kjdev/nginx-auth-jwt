@@ -669,3 +669,20 @@ location / {
   200,
   200
 ]
+
+=== hmac key shorter than hash output is accepted with a warning
+--- http_config
+include $TEST_NGINX_CONF_DIR/authorized_server.conf;
+--- config
+include $TEST_NGINX_CONF_DIR/jwt.conf;
+location / {
+  auth_jwt "" token=$test1_jwt;
+  auth_jwt_key_file $TEST_NGINX_DATA_DIR/test1.jwks;
+  include $TEST_NGINX_CONF_DIR/authorized_proxy.conf;
+}
+--- request
+GET /
+--- response_headers
+X-Jwt-Claim-Sub: test1.identifier
+--- error_code: 200
+--- error_log: shorter than the 32 bytes required by RFC 7518 section 3.2
