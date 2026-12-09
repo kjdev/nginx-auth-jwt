@@ -120,7 +120,11 @@ When the `match` operator uses dynamic patterns (variable references), JWT claim
 
 When a limit is exceeded, the match is immediately aborted and the request is rejected (the error log records `auth_jwt: regex match limit exceeded`).
 
-**Note:** Static patterns (literal values) precompiled at config time are not affected by this limit. Only the dynamic pattern (variable reference) execution path is subject to these constraints.
+A dynamic pattern is compiled on every request, and a pattern longer than 1,024 bytes is rejected (the error log records `auth_jwt: regex pattern too large`).
+The match limits bound execution cost only, not the cost of compiling the pattern.
+Do not feed attacker-controllable values (such as JWT claims) into the pattern; reference only trusted variables (for example, values fixed with `map`).
+
+**Note:** Static patterns (literal values) precompiled at config time are not affected by these limits. Only the dynamic pattern (variable reference) execution path is subject to these constraints.
 
 ## Input Validation
 
