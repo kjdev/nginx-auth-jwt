@@ -28,6 +28,11 @@ typedef struct {
 
 const char *ngx_auth_jwt_claims_get_header(ngx_auth_jwt_t *jwt,
     const char *header, const char *delim, const char *quote);
+/*
+ * The *_int getters return -1 with errno == EINVAL when the value is not an
+ * integer, which is indistinguishable from a real -1.  Callers that must tell
+ * them apart have to check errno; the only current caller (exp) rejects both.
+ */
 long ngx_auth_jwt_claims_get_header_int(ngx_auth_jwt_t *jwt, const char *header,
     const char *delim, const char *quote);
 int ngx_auth_jwt_claims_get_header_bool(ngx_auth_jwt_t *jwt, const char *header,
