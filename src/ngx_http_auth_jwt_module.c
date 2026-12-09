@@ -708,13 +708,14 @@ ngx_http_auth_jwt_variable_find(ngx_http_request_t *r,
 
     if (prefix) {
         prefix_len = strlen(prefix);
-        len = name->len - prefix_len;
-        var = name->data + prefix_len;
 
-        if (len == 0) {
+        if (name->len <= prefix_len) {
             v->not_found = 1;
             return NGX_OK;
         }
+
+        len = name->len - prefix_len;
+        var = name->data + prefix_len;
 
         key = ngx_pcalloc(r->pool, len + 1);
         if (key == NULL) {
