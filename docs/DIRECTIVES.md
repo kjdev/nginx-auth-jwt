@@ -29,7 +29,7 @@ For complete configuration examples, see [EXAMPLES.md](EXAMPLES.md).
 
 ### auth_jwt
 
-```
+```text
 Syntax:  auth_jwt string [token=$variable] | off;
 Default: auth_jwt off;
 Context: http, server, location, limit_except
@@ -47,7 +47,7 @@ The special value `off` cancels the effect of the `auth_jwt` directive inherited
 
 ### auth_jwt_claim_set
 
-```
+```text
 Syntax:  auth_jwt_claim_set $variable name;
 Default: -
 Context: http
@@ -61,7 +61,7 @@ auth_jwt_claim_set $jwt_audience aud;
 
 ### auth_jwt_header_set
 
-```
+```text
 Syntax:  auth_jwt_header_set $variable name;
 Default: -
 Context: http
@@ -71,7 +71,7 @@ Sets the `$variable` to a JOSE header parameter identified by key name. For arra
 
 ### auth_jwt_key_file
 
-```
+```text
 Syntax:  auth_jwt_key_file file [jwks | keyval];
 Default: -
 Context: http, server, location, limit_except
@@ -93,7 +93,7 @@ auth_jwt_key_file conf/keys.json keyval;
 
 ### auth_jwt_key_request
 
-```
+```text
 Syntax:  auth_jwt_key_request uri [jwks | keyval];
 Default: -
 Context: http, server, location, limit_except
@@ -134,7 +134,7 @@ auth_jwt_key_request /public_key keyval;
 
 ### auth_jwt_validate_exp
 
-```
+```text
 Syntax:  auth_jwt_validate_exp on | off;
 Default: auth_jwt_validate_exp on;
 Context: http, server, location, limit_except
@@ -146,7 +146,7 @@ Determines whether to validate the `exp` JWT claim.
 
 ### auth_jwt_validate_sig
 
-```
+```text
 Syntax:  auth_jwt_validate_sig on | off;
 Default: auth_jwt_validate_sig on;
 Context: http, server, location, limit_except
@@ -156,7 +156,7 @@ Determines whether to validate the JWT signature.
 
 ### auth_jwt_leeway
 
-```
+```text
 Syntax:  auth_jwt_leeway time;
 Default: auth_jwt_leeway 0s;
 Context: http, server, location
@@ -166,7 +166,7 @@ Sets the maximum allowable leeway to compensate for clock skew when verifying th
 
 ### auth_jwt_phase
 
-```
+```text
 Syntax:  auth_jwt_phase preaccess | access;
 Default: auth_jwt_phase access;
 Context: http, server, location
@@ -192,7 +192,7 @@ authentication finalizes the request with 401/500 as before).
 
 ### auth_jwt_revocation_list_sub
 
-```
+```text
 Syntax:  auth_jwt_revocation_list_sub file;
 Default: -
 Context: http, server, location, limit_except
@@ -224,7 +224,7 @@ Example file:
 
 ### auth_jwt_revocation_list_kid
 
-```
+```text
 Syntax:  auth_jwt_revocation_list_kid file;
 Default: -
 Context: http, server, location, limit_except
@@ -256,7 +256,7 @@ Example file:
 
 ### auth_jwt_require
 
-```
+```text
 Syntax:  auth_jwt_require $value ... [error=code];
 Default: -
 Context: http, server, location, limit_except
@@ -293,7 +293,7 @@ location / {
 
 ### auth_jwt_require_claim
 
-```
+```text
 Syntax:  auth_jwt_require_claim claim_name operator $variable | json=string | string;
 Default: -
 Context: http, server, location, limit_except
@@ -406,7 +406,7 @@ Any operator can be negated by prefixing it with `!`. For example, `!eq` means "
 
 ### auth_jwt_require_header
 
-```
+```text
 Syntax:  auth_jwt_require_header header_name operator $variable | json=string | string;
 Default: -
 Context: http, server, location, limit_except
@@ -416,7 +416,7 @@ Specifies a requirement for a JOSE header in the JWT token. All capabilities are
 
 ### auth_jwt_allow_nested
 
-```
+```text
 Syntax:  auth_jwt_allow_nested [delimiter=string] [quote=string];
 Default: -
 Context: http, server, location
@@ -448,7 +448,7 @@ JWT payload example:
 
 ### auth_jwt_www_authenticate
 
-```
+```text
 Syntax:  auth_jwt_www_authenticate on | off | string;
 Default: auth_jwt_www_authenticate on;
 Context: http, server, location, limit_except

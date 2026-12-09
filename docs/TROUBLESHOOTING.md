@@ -220,7 +220,7 @@ To access a claim name that literally contains the delimiter character, use the 
 ```nginx
 auth_jwt_allow_nested delimiter=. quote=';
 # Access the claim literally named "user.role"
-auth_jwt_require_claim 'user.role' eq admin;
+auth_jwt_require_claim "'user.role'" eq admin;
 ```
 
 **Note:** `auth_jwt_allow_nested` must be in the same or parent context as the `auth_jwt_require_claim` directive.
