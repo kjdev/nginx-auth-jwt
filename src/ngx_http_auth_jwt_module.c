@@ -2055,7 +2055,7 @@ ngx_http_auth_jwt_load_keys(ngx_http_request_t *r,
             ps->handler = ngx_http_auth_jwt_key_request_handler;
             ps->data = kr;
 
-            if (key_request[i].index > 0) {
+            if (key_request[i].index >= 0) {
                 ngx_http_variable_value_t *v;
 
                 v = ngx_http_get_indexed_variable(r, key_request[i].index);
