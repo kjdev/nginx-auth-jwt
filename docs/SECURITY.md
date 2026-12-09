@@ -43,6 +43,8 @@ auth_jwt_key_file /etc/nginx/keys/keys.json keyval;
 - The same secret is used for both signing and verification
 - Any party holding the secret can forge tokens
 - Use only when the token issuer and nginx are fully trusted and co-located
+- Use a key at least as long as the hash output (HS256: 32 bytes, HS384: 48 bytes, HS512: 64 bytes; RFC 7518 section 3.2).
+  A shorter key is still accepted for verification, but a warning is logged
 
 **RSA/ECDSA/EdDSA (RS*/PS*/ES*/EdDSA):**
 - Asymmetric: private key signs, public key verifies
