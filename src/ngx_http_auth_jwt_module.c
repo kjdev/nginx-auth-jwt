@@ -2637,7 +2637,7 @@ ngx_http_auth_jwt_handler(ngx_http_request_t *r, ngx_int_t phase)
     if (cf->token_variable != NGX_CONF_UNSET) {
         /* token from variable */
         variable = ngx_http_get_indexed_variable(r, cf->token_variable);
-        if (variable->not_found) {
+        if (variable == NULL || variable->not_found) {
             ngx_log_error(NGX_LOG_ERR, r->connection->log, 0,
                           "auth_jwt: token variable specified was not provided");
             return ngx_http_auth_jwt_http_error();
