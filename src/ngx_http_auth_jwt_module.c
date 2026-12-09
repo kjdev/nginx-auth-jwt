@@ -21,7 +21,6 @@
  */
 typedef struct {
     ngx_array_t *keysets;       /* of nxe_jwx_jwks_t * */
-    ngx_pool_t  *pool;
 } ngx_http_auth_jwt_keystore_t;
 
 
@@ -2100,6 +2099,9 @@ ngx_http_auth_jwt_get_grant_time(ngx_http_request_t *r, ngx_auth_jwt_t *jwt,
     if (val == -1) {
         char *var;
 
+        /* The integer getter failed, so the claim is a non-integer number
+         * such as 1700000000.5 or a string.  Re-read the serialized value and
+         * cut it at the decimal point to keep the integer part. */
         var = ngx_auth_jwt_claims_get_grants_json(jwt, claim, delimiter, quote,
                                                   r->pool);
         if (var) {
@@ -2769,7 +2771,6 @@ ngx_http_auth_jwt_keystore_create(ngx_pool_t *pool)
     if (ks->keysets == NULL) {
         return NULL;
     }
-    ks->pool = pool;
 
     return ks;
 }
