@@ -141,6 +141,22 @@ location / {
 GET /
 --- error_code: 401
 
+=== require nested claim quoted with the specified quote
+--- http_config
+include $TEST_NGINX_CONF_DIR/authorized_server.conf;
+auth_jwt_allow_nested delimiter=. quote=';
+--- config
+include $TEST_NGINX_CONF_DIR/jwt.conf;
+auth_jwt_key_file $TEST_NGINX_DATA_DIR/jwks.json;
+location / {
+  auth_jwt "" token=$nested_jwt;
+  set $expected_roles '["access_roles_admin"]';
+  auth_jwt_require_claim "'access.roles'" intersect $expected_roles;
+}
+--- request
+GET /
+--- error_code: 200
+
 === require nested header
 --- http_config
 include $TEST_NGINX_CONF_DIR/authorized_server.conf;
