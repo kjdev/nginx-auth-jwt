@@ -28,7 +28,7 @@ The following directives are compatible with the commercial nginx Plus module:
 
 | Commercial Directive | This Module | Notes |
 |---|---|---|
-| `auth_jwt_key_cache` | — | Not supported; use `proxy_cache` with `auth_jwt_key_request` instead |
+| `auth_jwt_key_cache` | `auth_jwt_key_cache` | Same syntax including `refresh_on_miss`; applies only to `auth_jwt_key_request` with a fixed URI (`auth_jwt_key_file` is not cached: a static path is read once at configuration load, and a path with variables is read on every request); `refresh_on_miss` refetches at most once per second per cache entry per worker |
 
 ### Not Supported Directives
 

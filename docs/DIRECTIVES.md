@@ -15,6 +15,7 @@ For complete configuration examples, see [EXAMPLES.md](EXAMPLES.md).
 | [auth_jwt_header_set](#auth_jwt_header_set) | http |
 | [auth_jwt_key_file](#auth_jwt_key_file) | http, server, location, limit_except |
 | [auth_jwt_key_request](#auth_jwt_key_request) | http, server, location, limit_except |
+| [auth_jwt_key_cache](#auth_jwt_key_cache) | http, server, location |
 | [auth_jwt_validate_exp](#auth_jwt_validate_exp) | http, server, location, limit_except |
 | [auth_jwt_validate_sig](#auth_jwt_validate_sig) | http, server, location, limit_except |
 | [auth_jwt_leeway](#auth_jwt_leeway) | http, server, location |
@@ -131,6 +132,49 @@ Multiple `auth_jwt_key_request` directives can be specified on the same level:
 auth_jwt_key_request /jwks_uri;
 auth_jwt_key_request /public_key keyval;
 ```
+
+### auth_jwt_key_cache
+
+```text
+Syntax:  auth_jwt_key_cache time [refresh_on_miss];
+Default: auth_jwt_key_cache 0;
+Context: http, server, location
+```
+
+Keeps keys obtained by `auth_jwt_key_request` in the worker process for `time`.
+`0` (default) disables caching and fetches the keys on every request.
+
+- Only `auth_jwt_key_request` with a fixed URI is cached; a URI containing variables is not
+- `auth_jwt_key_file` is not affected (a static path is read once at configuration load)
+- If a fetch fails and the cached keys have not expired, the cached keys keep being used
+- A response other than 200, or one without any key, counts as a failed fetch
+- If a fetch fails after expiry, the keys from that key source become unavailable; tokens verifiable with keys from other sources, such as `auth_jwt_key_file`, still validate
+- A compressed response is rejected before the freshness check, so the fallback to unexpired cached keys does not apply
+- Each cache entry must return the same key set to every request that uses it; for an endpoint that selects keys by request header or host, use `auth_jwt_key_request` with a variable URI or set `auth_jwt_key_cache 0` in that location
+
+With `refresh_on_miss`, when the token's `kid` is not empty and matches none of the cached keys, the keys are fetched again before expiry and the token is validated with the new keys.
+This avoids rejecting tokens with a new `kid` until expiry right after an IdP key rotation.
+
+- At most one refetch per request
+- To keep tokens with unknown `kid` from amplifying load on the IdP, a worker does not refetch a cache entry within 1 second of that entry's last fetch (the limit applies per `auth_jwt_key_request` entry, so several entries may be refetched by one request)
+- Tokens with an empty `kid` do not trigger a refetch
+- The refetch is triggered by the `kid` of a token whose signature has not been verified yet; the 1 second limit above bounds the load
+- Only cached `auth_jwt_key_request` keys are refetched; `auth_jwt_key_file` and `auth_jwt_key_request` with a variable URI are not reloaded
+
+```nginx
+location / {
+  auth_jwt             "closed site";
+  auth_jwt_key_request /jwks_uri;
+  auth_jwt_key_cache   1h refresh_on_miss;
+}
+```
+
+Each worker keeps its own cache per entry and reuses the cached keys without fetching while they are fresh.
+The keys are fetched again when the entry expires or a `refresh_on_miss` refetch condition is met.
+When combined with `proxy_cache`:
+
+- A long `proxy_cache` validity makes the `refresh_on_miss` refetch receive the stale response too. Keep the `proxy_cache` validity at or below `auth_jwt_key_cache`
+- When several requests detect expiry at the same time, each of them fetches. `proxy_cache_lock on` can reduce duplicate upstream fetches for the same `proxy_cache` key but does not guarantee a single fetch (several subrequests may still occur, for example after the lock age or timeout elapses)
 
 ### auth_jwt_validate_exp
 
