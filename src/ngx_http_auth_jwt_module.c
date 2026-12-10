@@ -31,6 +31,8 @@ static ngx_int_t ngx_http_auth_jwt_keystore_add(
 static ngx_int_t ngx_http_auth_jwt_keystore_append(
     ngx_http_auth_jwt_keystore_t *dst,
     const ngx_http_auth_jwt_keystore_t *src);
+static void ngx_http_auth_jwt_keystore_remove(
+    ngx_http_auth_jwt_keystore_t *ks, nxe_jwx_jwks_t *jwks);
 static ngx_uint_t ngx_http_auth_jwt_keystore_count(
     const ngx_http_auth_jwt_keystore_t *ks);
 static ngx_int_t ngx_http_auth_jwt_keystore_verify(
@@ -64,6 +66,8 @@ static char *ngx_http_auth_jwt_conf_set_claim(ngx_conf_t *cf,
 static char *ngx_http_auth_jwt_conf_set_header(ngx_conf_t *cf,
     ngx_command_t *cmd, void *conf);
 static char *ngx_http_auth_jwt_conf_set_key_file(ngx_conf_t *cf,
+    ngx_command_t *cmd, void *conf);
+static char *ngx_http_auth_jwt_conf_set_key_cache(ngx_conf_t *cf,
     ngx_command_t *cmd, void *conf);
 static char *ngx_http_auth_jwt_conf_set_key_request(ngx_conf_t *cf,
     ngx_command_t *cmd, void *conf);
@@ -117,6 +121,10 @@ typedef struct {
         ngx_http_auth_jwt_keystore_t *vars;
     } key;
     struct {
+        ngx_msec_t  time;
+        ngx_flag_t  refresh_on_miss;
+    } key_cache;
+    struct {
         ngx_flag_t  exp;
         ngx_flag_t  sig;
         struct {
@@ -158,6 +166,8 @@ typedef struct {
     ngx_http_auth_jwt_keystore_t *keys;
     ngx_int_t                     status;
     ngx_flag_t                    reject_request;
+    ngx_flag_t                    refreshed;
+    ngx_array_t                  *gens;   /* of ngx_http_auth_jwt_key_gen_t * */
 } ngx_http_auth_jwt_ctx_t;
 
 typedef struct {
@@ -171,11 +181,41 @@ typedef struct {
 #endif
 } ngx_http_auth_jwt_requirement_t;
 
+/*
+ * One parsed key set held by the worker-local key cache.  The generation
+ * owns its pool; requests that still reference `jwks` pin it with `refs`
+ * so a replacement never frees keys that an in-flight request will verify
+ * against.
+ */
 typedef struct {
-    ngx_int_t                index;
-    ngx_str_t                url;
-    ngx_flag_t               jwks;
-    ngx_http_auth_jwt_ctx_t *ctx;
+    ngx_pool_t     *pool;
+    nxe_jwx_jwks_t *jwks;
+    ngx_uint_t      refs;
+    ngx_flag_t      retired;
+} ngx_http_auth_jwt_key_gen_t;
+
+/*
+ * Per auth_jwt_key_request cache slot.  Allocated at configuration time and
+ * duplicated into each worker by fork, so the state is worker-local.
+ */
+typedef struct {
+    ngx_http_auth_jwt_key_gen_t *gen;
+    uint64_t                     stored;
+    uint64_t                     fetched;
+    ngx_uint_t                   issued;
+    ngx_uint_t                   committed;
+} ngx_http_auth_jwt_key_cache_t;
+
+typedef struct {
+    ngx_int_t                      index;
+    ngx_str_t                      url;
+    ngx_flag_t                     jwks;
+    ngx_http_auth_jwt_key_cache_t *cache;
+    ngx_msec_t                     ttl;
+    ngx_uint_t                     seq;
+    ngx_flag_t                     handled;
+    void                          *owner;
+    ngx_http_auth_jwt_ctx_t       *ctx;
 } ngx_http_auth_jwt_key_request_t;
 
 typedef const char *(*auth_jwt_get)(ngx_auth_jwt_t *jwt, const char *key,
@@ -309,6 +349,13 @@ static ngx_command_t ngx_http_auth_jwt_commands[] = {
       NGX_HTTP_LMT_CONF
       | NGX_CONF_TAKE12,
       ngx_http_auth_jwt_conf_set_key_request,
+      NGX_HTTP_LOC_CONF_OFFSET,
+      0,
+      NULL },
+    { ngx_string("auth_jwt_key_cache"),
+      NGX_HTTP_MAIN_CONF | NGX_HTTP_SRV_CONF | NGX_HTTP_LOC_CONF
+      | NGX_CONF_TAKE12,
+      ngx_http_auth_jwt_conf_set_key_cache,
       NGX_HTTP_LOC_CONF_OFFSET,
       0,
       NULL },
@@ -1315,6 +1362,52 @@ ngx_http_auth_jwt_conf_set_require_variable(ngx_conf_t *cf,
     return NGX_CONF_OK;
 }
 
+/*
+ * Retire the current generation when the configuration pool is destroyed.
+ * With master_process off the process survives a reload, so the generation
+ * pool would otherwise never be freed.  A generation still pinned by a
+ * request is freed by key_gen_release.
+ */
+static void
+ngx_http_auth_jwt_key_cache_cleanup(void *data)
+{
+    ngx_http_auth_jwt_key_cache_t *cache = data;
+    ngx_http_auth_jwt_key_gen_t *gen = cache->gen;
+
+    if (gen == NULL) {
+        return;
+    }
+
+    cache->gen = NULL;
+    gen->retired = 1;
+
+    if (gen->refs == 0) {
+        ngx_destroy_pool(gen->pool);
+    }
+}
+
+static ngx_http_auth_jwt_key_cache_t *
+ngx_http_auth_jwt_key_cache_create(ngx_conf_t *cf)
+{
+    ngx_http_auth_jwt_key_cache_t *cache;
+    ngx_pool_cleanup_t *cln;
+
+    cache = ngx_pcalloc(cf->pool, sizeof(ngx_http_auth_jwt_key_cache_t));
+    if (cache == NULL) {
+        return NULL;
+    }
+
+    cln = ngx_pool_cleanup_add(cf->pool, 0);
+    if (cln == NULL) {
+        return NULL;
+    }
+
+    cln->handler = ngx_http_auth_jwt_key_cache_cleanup;
+    cln->data = cache;
+
+    return cache;
+}
+
 static char *
 ngx_http_auth_jwt_conf_set_key_request(ngx_conf_t *cf,
     ngx_command_t *cmd, void *conf)
@@ -1351,6 +1444,13 @@ ngx_http_auth_jwt_conf_set_key_request(ngx_conf_t *cf,
         return "failed to allocate item";
     }
 
+    key_request->cache = NULL;
+    key_request->ttl = 0;
+    key_request->seq = 0;
+    key_request->owner = ngx_http_conf_get_module_srv_conf(cf,
+                                                           ngx_http_core_module);
+    key_request->ctx = NULL;
+
     if (value[1].data[0] == '$') {
         ngx_str_t var;
 
@@ -1366,9 +1466,50 @@ ngx_http_auth_jwt_conf_set_key_request(ngx_conf_t *cf,
     } else {
         key_request->index = -1;
         key_request->url = value[1];
+
+        /* keys obtained from variables are never cached */
+        key_request->cache = ngx_http_auth_jwt_key_cache_create(cf);
+        if (key_request->cache == NULL) {
+            return "failed to allocate cache";
+        }
     }
 
     key_request->jwks = jwks;
+
+    return NGX_CONF_OK;
+}
+
+static char *
+ngx_http_auth_jwt_conf_set_key_cache(ngx_conf_t *cf,
+    ngx_command_t *cmd, void *conf)
+{
+    ngx_http_auth_jwt_loc_conf_t *lcf = conf;
+    ngx_int_t time;
+    ngx_str_t *value;
+
+    if (lcf->key_cache.time != NGX_CONF_UNSET_MSEC) {
+        return "is duplicate";
+    }
+
+    value = cf->args->elts;
+
+    time = ngx_parse_time(&value[1], 0);
+    if (time == NGX_ERROR) {
+        return "invalid time value";
+    }
+
+    lcf->key_cache.time = (ngx_msec_t) time;
+    lcf->key_cache.refresh_on_miss = 0;
+
+    if (cf->args->nelts > 2) {
+        if (value[2].len != sizeof("refresh_on_miss") - 1
+            || ngx_strncmp(value[2].data, "refresh_on_miss", value[2].len) != 0)
+        {
+            return "invalid parameter";
+        }
+
+        lcf->key_cache.refresh_on_miss = 1;
+    }
 
     return NGX_CONF_OK;
 }
@@ -1530,6 +1671,8 @@ ngx_http_auth_jwt_create_loc_conf(ngx_conf_t *cf)
     conf->key.files = NULL;
     conf->key.requests = NULL;
     conf->key.vars = NULL;
+    conf->key_cache.time = NGX_CONF_UNSET_MSEC;
+    conf->key_cache.refresh_on_miss = NGX_CONF_UNSET;
     conf->revocation.subs = NULL;
     conf->revocation.kids = NULL;
     conf->validate.requirement.claims = NULL;
@@ -1546,6 +1689,32 @@ ngx_http_auth_jwt_create_loc_conf(ngx_conf_t *cf)
     conf->enabled = NGX_CONF_UNSET;
 
     return conf;
+}
+
+/*
+ * An entry inherited across a server boundary gets its own cache slot: the
+ * same URL can resolve to a different endpoint in each server, and keys
+ * fetched through one server must not be trusted by another.  Locations of
+ * one server (including the implicit ones created by "if") share the slot.
+ */
+static ngx_int_t
+ngx_http_auth_jwt_key_request_inherit(ngx_conf_t *cf,
+    ngx_http_auth_jwt_key_request_t *dst,
+    const ngx_http_auth_jwt_key_request_t *src)
+{
+    void *owner = ngx_http_conf_get_module_srv_conf(cf, ngx_http_core_module);
+
+    *dst = *src;
+
+    if (src->cache != NULL && src->owner != owner) {
+        dst->owner = owner;
+        dst->cache = ngx_http_auth_jwt_key_cache_create(cf);
+        if (dst->cache == NULL) {
+            return NGX_ERROR;
+        }
+    }
+
+    return NGX_OK;
 }
 
 static char *
@@ -1658,16 +1827,26 @@ ngx_http_auth_jwt_merge_loc_conf(ngx_conf_t *cf, void *parent, void *child)
         }
     }
 
-    if (conf->key.requests == NULL || conf->key.requests->nelts == 0) {
-        conf->key.requests = prev->key.requests;
-    } else if (prev->key.requests && prev->key.requests->nelts) {
+    if (prev->key.requests && prev->key.requests->nelts) {
         ngx_uint_t i, len, n;
         ngx_http_auth_jwt_key_request_t *key_request, *var;
 
-        len = conf->key.requests->nelts;
         n = prev->key.requests->nelts;
 
-        ngx_array_push_n(conf->key.requests, n);
+        if (conf->key.requests == NULL || conf->key.requests->nelts == 0) {
+            conf->key.requests = ngx_array_create(cf->pool, n,
+                                                  sizeof(*key_request));
+            if (conf->key.requests == NULL) {
+                return NGX_CONF_ERROR;
+            }
+            len = 0;
+        } else {
+            len = conf->key.requests->nelts;
+        }
+
+        if (ngx_array_push_n(conf->key.requests, n) == NULL) {
+            return NGX_CONF_ERROR;
+        }
 
         key_request = conf->key.requests->elts;
         var = prev->key.requests->elts;
@@ -1676,9 +1855,17 @@ ngx_http_auth_jwt_merge_loc_conf(ngx_conf_t *cf, void *parent, void *child)
             key_request[n + i] = key_request[i];
         }
         for (i = 0; i < n; i++) {
-            key_request[i] = var[i];
+            if (ngx_http_auth_jwt_key_request_inherit(cf, &key_request[i],
+                                                      &var[i]) != NGX_OK)
+            {
+                return NGX_CONF_ERROR;
+            }
         }
     }
+
+    ngx_conf_merge_msec_value(conf->key_cache.time, prev->key_cache.time, 0);
+    ngx_conf_merge_value(conf->key_cache.refresh_on_miss,
+                         prev->key_cache.refresh_on_miss, 0);
 
     ngx_conf_merge_sec_value(conf->leeway, prev->leeway, 0);
 
@@ -1912,12 +2099,252 @@ ngx_http_auth_jwt_response(ngx_http_request_t *r,
                                                                   ctx->status : \
                                                                   NGX_HTTP_UNAUTHORIZED)
 
+#define NGX_HTTP_AUTH_JWT_KEY_REFRESH_INTERVAL  1000  /* msec */
+
+static void
+ngx_http_auth_jwt_key_gen_release(void *data)
+{
+    ngx_http_auth_jwt_key_gen_t *gen = data;
+
+    gen->refs--;
+
+    if (gen->retired && gen->refs == 0) {
+        ngx_destroy_pool(gen->pool);
+    }
+}
+
+/*
+ * Pin a cached generation to the request and add its keys to the request
+ * keystore.  The pin is dropped when the request pool is destroyed.
+ */
+static ngx_int_t
+ngx_http_auth_jwt_key_gen_use(ngx_http_request_t *r,
+    ngx_http_auth_jwt_ctx_t *ctx, ngx_http_auth_jwt_key_gen_t *gen)
+{
+    ngx_pool_cleanup_t *cln;
+    ngx_http_auth_jwt_key_gen_t **slot;
+
+    if (ctx->keys == NULL) {
+        ctx->keys = ngx_http_auth_jwt_keystore_create(r->pool);
+        if (ctx->keys == NULL) {
+            return NGX_ERROR;
+        }
+    }
+
+    cln = ngx_pool_cleanup_add(r->pool, 0);
+    if (cln == NULL) {
+        return NGX_ERROR;
+    }
+
+    if (ctx->gens == NULL) {
+        ctx->gens = ngx_array_create(r->pool, 2,
+                                     sizeof(ngx_http_auth_jwt_key_gen_t *));
+        if (ctx->gens == NULL) {
+            return NGX_ERROR;
+        }
+    }
+
+    slot = ngx_array_push(ctx->gens);
+    if (slot == NULL) {
+        return NGX_ERROR;
+    }
+
+    *slot = gen;
+
+    /* the pin must exist before the keys become reachable from the keystore */
+    if (ngx_http_auth_jwt_keystore_add(ctx->keys, gen->jwks) != NGX_OK) {
+        ctx->gens->nelts--;
+        return NGX_ERROR;
+    }
+
+    gen->refs++;
+    cln->handler = ngx_http_auth_jwt_key_gen_release;
+    cln->data = gen;
+
+    return NGX_OK;
+}
+
+/*
+ * Only the cached generations tell whether the issuer has published the kid:
+ * a same-kid key from an uncached source must not suppress the refresh.
+ */
+static ngx_flag_t
+ngx_http_auth_jwt_gens_has_kid(const ngx_http_auth_jwt_ctx_t *ctx,
+    const ngx_str_t *kid)
+{
+    ngx_uint_t g;
+    ngx_http_auth_jwt_key_gen_t **gens;
+
+    if (ctx->gens == NULL) {
+        return 0;
+    }
+
+    gens = ctx->gens->elts;
+
+    for (g = 0; g < ctx->gens->nelts; g++) {
+        if (nxe_jwx_jwks_has_kid(gens[g]->jwks, kid)) {
+            return 1;
+        }
+    }
+
+    return 0;
+}
+
+/*
+ * Monotonic milliseconds in 64 bits: immune to wall-clock steps, and a 32-bit
+ * ngx_msec_t would wrap after about 49.7 days, making an untouched entry look
+ * fresh again.  CLOCK_BOOTTIME also counts time spent in system suspend, so a
+ * cache entry cannot outlive its TTL across a suspend/resume.  The wall-clock
+ * fallback is only for platforms without a monotonic clock.
+ */
+static uint64_t
+ngx_http_auth_jwt_now_ms(void)
+{
+#if (NGX_HAVE_CLOCK_MONOTONIC)
+    struct timespec ts;
+
+#if defined(CLOCK_BOOTTIME)
+    if (clock_gettime(CLOCK_BOOTTIME, &ts) == 0) {
+        return (uint64_t) ts.tv_sec * 1000 + ts.tv_nsec / 1000000;
+    }
+#endif
+
+    if (clock_gettime(CLOCK_MONOTONIC, &ts) == 0) {
+        return (uint64_t) ts.tv_sec * 1000 + ts.tv_nsec / 1000000;
+    }
+#endif
+    {
+        ngx_time_t *tp = ngx_timeofday();
+
+        return (uint64_t) tp->sec * 1000 + tp->msec;
+    }
+}
+
+static ngx_flag_t
+ngx_http_auth_jwt_key_cache_fresh(const ngx_http_auth_jwt_key_cache_t *cache,
+    ngx_msec_t ttl)
+{
+    uint64_t now = ngx_http_auth_jwt_now_ms();
+
+    /* the slot is shared by every location of a server, so the age is
+     * checked against the duration of the requesting location.  A backwards
+     * jump (now < stored) is only possible on the wall-clock fallback and is
+     * treated as expired */
+    return cache->gen != NULL && now >= cache->stored
+           && now - cache->stored < ttl;
+}
+
+static ngx_flag_t
+ngx_http_auth_jwt_key_cache_refresh_due(
+    const ngx_http_auth_jwt_key_cache_t *cache)
+{
+    uint64_t now = ngx_http_auth_jwt_now_ms();
+
+    return now < cache->fetched
+           || now - cache->fetched >= NGX_HTTP_AUTH_JWT_KEY_REFRESH_INTERVAL;
+}
+
+/*
+ * Parse a subrequest response into a new generation and make it current.
+ * The generation uses its own pool: the request pool is gone long before the
+ * cache entry expires, and ngx_cycle->log outlives every connection.
+ */
+static ngx_http_auth_jwt_key_gen_t *
+ngx_http_auth_jwt_key_cache_store(ngx_http_auth_jwt_key_request_t *kr,
+    ngx_log_t *log, const u_char *data, size_t len)
+{
+    ngx_http_auth_jwt_key_cache_t *cache = kr->cache;
+    ngx_http_auth_jwt_key_gen_t *gen, *old;
+    ngx_pool_t *pool;
+    ngx_str_t buf;
+    nxe_jwx_jwks_t *jwks;
+
+    pool = ngx_create_pool(NGX_DEFAULT_POOL_SIZE, ngx_cycle->log);
+    if (pool == NULL) {
+        return NULL;
+    }
+
+    buf.data = (u_char *) data;
+    buf.len = len;
+
+    /* parse diagnostics go to the request log; the pool log is restored
+     * because the pool outlives the connection */
+    pool->log = log;
+    jwks = kr->jwks ? nxe_jwx_jwks_parse(&buf, pool)
+           : nxe_jwx_jwks_parse_keyval(&buf, pool);
+    pool->log = ngx_cycle->log;
+
+    /* an empty set would replace working keys and reject every token until
+     * it expires */
+    if (jwks != NULL && nxe_jwx_jwks_count(jwks) == 0) {
+        jwks = NULL;
+    }
+
+    gen = jwks ? ngx_pcalloc(pool, sizeof(ngx_http_auth_jwt_key_gen_t)) : NULL;
+    if (gen == NULL) {
+        ngx_destroy_pool(pool);
+        return NULL;
+    }
+
+    gen->pool = pool;
+    gen->jwks = jwks;
+
+    /* a response overtaken by a newer fetch serves only its own request */
+    if (kr->seq < cache->committed) {
+        gen->retired = 1;
+        return gen;
+    }
+
+    old = cache->gen;
+    cache->gen = gen;
+    cache->committed = kr->seq;
+    cache->stored = ngx_http_auth_jwt_now_ms();
+
+    if (old != NULL) {
+        old->retired = 1;
+        if (old->refs == 0) {
+            ngx_destroy_pool(old->pool);
+        }
+    }
+
+    return gen;
+}
+
 static ngx_int_t
 ngx_http_auth_jwt_key_request_handler(ngx_http_request_t *r,
     void *data, ngx_int_t rc)
 {
     ngx_http_auth_jwt_key_request_t *key_request = data;
     ngx_buf_t *b = NULL;
+
+    /* nginx calls this handler before special-response handling of a bare
+     * HTTP error, then again once the error page or an error_page redirect
+     * has finished, so only the terminal call is processed */
+    if (rc >= NGX_HTTP_SPECIAL_RESPONSE
+        && rc != NGX_HTTP_REQUEST_TIME_OUT
+        && rc != NGX_HTTP_CLIENT_CLOSED_REQUEST
+        && !r->connection->error)
+    {
+        return rc;
+    }
+
+    /* ngx_http_finalize_request calls this handler before it checks
+     * r->buffered, so a threaded file read (aio threads) reaches here with
+     * NGX_AGAIN and no body yet; ngx_http_writer finalizes again once the
+     * body has been delivered */
+    if (!r->connection->error
+        && (rc == NGX_AGAIN || r->buffered || r->postponed))
+    {
+        return rc;
+    }
+
+    /* a subrequest that finished while another one owned the connection is
+     * finalized again by ngx_http_request_finalizer, which would republish
+     * the keys and restart the cache TTL */
+    if (key_request->handled) {
+        return rc;
+    }
+    key_request->handled = 1;
 
     if (r->out) {
         b = r->out->buf;
@@ -1937,15 +2364,54 @@ ngx_http_auth_jwt_key_request_handler(ngx_http_request_t *r,
         return rc;
     }
 
-    if (b != NULL) {
-        size_t len;
+    if (key_request->ttl > 0) {
+        ngx_http_auth_jwt_key_gen_t *gen = NULL;
 
-        len = b->last - b->pos;
+        /* an error page must not replace working keys for the whole TTL */
+        if (r->headers_out.status == NGX_HTTP_OK
+            && b != NULL && b->last > b->pos)
+        {
+            gen = ngx_http_auth_jwt_key_cache_store(key_request,
+                                                    r->connection->log,
+                                                    b->pos, b->last - b->pos);
+        }
 
-        if (ngx_http_auth_jwt_key_import_string(r->pool,
-                                                &key_request->ctx->keys,
-                                                (char *) b->pos, len,
-                                                key_request->jwks) != 0)
+        if (gen == NULL) {
+            ngx_log_error(NGX_LOG_ERR, r->connection->log, 0,
+                          "auth_jwt: failed to load %s: \"%V\"",
+                          (key_request->jwks ? "jwks" : "key"), &r->uri);
+
+            /* a failed refresh keeps serving the entry that has not expired */
+            if (ngx_http_auth_jwt_key_cache_fresh(key_request->cache,
+                                                  key_request->ttl))
+            {
+                gen = key_request->cache->gen;
+            }
+        }
+
+        if (gen != NULL
+            && ngx_http_auth_jwt_key_gen_use(r, key_request->ctx, gen)
+            != NGX_OK)
+        {
+            ngx_log_error(NGX_LOG_CRIT, r->connection->log, 0,
+                          "auth_jwt: failed to use cached keys");
+
+            if (gen->retired && gen->refs == 0) {
+                ngx_destroy_pool(gen->pool);
+            }
+        }
+    } else {
+        size_t len = 0;
+
+        if (b != NULL) {
+            len = b->last - b->pos;
+        }
+
+        if (b == NULL
+            || ngx_http_auth_jwt_key_import_string(r->pool,
+                                                   &key_request->ctx->keys,
+                                                   (char *) b->pos, len,
+                                                   key_request->jwks) != 0)
         {
             ngx_log_error(NGX_LOG_ERR, r->connection->log, 0,
                           "auth_jwt: failed to load %s: \"%V\"",
@@ -1961,8 +2427,10 @@ ngx_http_auth_jwt_key_request_handler(ngx_http_request_t *r,
 static ngx_int_t
 ngx_http_auth_jwt_load_keys(ngx_http_request_t *r,
     ngx_http_auth_jwt_loc_conf_t *cf,
-    ngx_http_auth_jwt_ctx_t *ctx)
+    ngx_http_auth_jwt_ctx_t *ctx, ngx_flag_t refresh)
 {
+    ngx_uint_t issued = 0;
+
     if (!cf || !ctx) {
         return NGX_DECLINED;
     }
@@ -1973,7 +2441,24 @@ ngx_http_auth_jwt_load_keys(ngx_http_request_t *r,
         return NGX_DECLINED;
     }
 
-    if (cf->key.vars) {
+    if (refresh) {
+        /* only the cached generations are replaced: static sources stay as
+         * loaded, and the old generations are dropped so rotated-out keys are
+         * not kept */
+        if (ctx->gens != NULL) {
+            ngx_uint_t g;
+            ngx_http_auth_jwt_key_gen_t **gens = ctx->gens->elts;
+
+            for (g = 0; g < ctx->gens->nelts; g++) {
+                ngx_http_auth_jwt_keystore_remove(ctx->keys, gens[g]->jwks);
+            }
+            ctx->gens->nelts = 0;
+        }
+    } else {
+        ctx->keys = NULL;
+    }
+
+    if (!refresh && cf->key.vars) {
         ctx->keys = ngx_http_auth_jwt_keystore_create(r->pool);
         if (ctx->keys == NULL) {
             ngx_log_error(NGX_LOG_CRIT, r->connection->log, 0,
@@ -1989,7 +2474,7 @@ ngx_http_auth_jwt_load_keys(ngx_http_request_t *r,
         }
     }
 
-    if (cf->key.files != NULL) {
+    if (!refresh && cf->key.files != NULL) {
         ngx_uint_t i;
         ngx_http_auth_jwt_key_file_t *key_file;
 
@@ -2036,6 +2521,43 @@ ngx_http_auth_jwt_load_keys(ngx_http_request_t *r,
 
         for (i = 0; i < cf->key.requests->nelts; i++) {
             ngx_str_t url;
+            ngx_http_auth_jwt_key_cache_t *cache = NULL;
+
+            if (cf->key_cache.time > 0) {
+                cache = key_request[i].cache;
+            }
+
+            if (refresh && cache == NULL) {
+                continue;
+            }
+
+            /* the refresh interval is per entry: an entry fetched within it
+             * is not fetched again, even when expired */
+            if (refresh
+                && !ngx_http_auth_jwt_key_cache_refresh_due(cache))
+            {
+                if (ngx_http_auth_jwt_key_cache_fresh(cache,
+                                                      cf->key_cache.time)
+                    && ngx_http_auth_jwt_key_gen_use(r, ctx, cache->gen)
+                    != NGX_OK)
+                {
+                    ngx_log_error(NGX_LOG_CRIT, r->connection->log, 0,
+                                  "auth_jwt: failed to use cached keys");
+                }
+                continue;
+            }
+
+            if (!refresh && cache != NULL
+                && ngx_http_auth_jwt_key_cache_fresh(cache, cf->key_cache.time))
+            {
+                if (ngx_http_auth_jwt_key_gen_use(r, ctx, cache->gen)
+                    != NGX_OK)
+                {
+                    ngx_log_error(NGX_LOG_CRIT, r->connection->log, 0,
+                                  "auth_jwt: failed to use cached keys");
+                }
+                continue;
+            }
 
             ps = ngx_palloc(r->pool, sizeof(ngx_http_post_subrequest_t));
             kr = ngx_palloc(r->pool, sizeof(ngx_http_auth_jwt_key_request_t));
@@ -2050,7 +2572,10 @@ ngx_http_auth_jwt_load_keys(ngx_http_request_t *r,
              * so the per-request context must be kept in a request-scoped copy.
              */
             *kr = key_request[i];
+            kr->handled = 0;
             kr->ctx = ctx;
+            kr->ttl = cache != NULL ? cf->key_cache.time : 0;
+            kr->seq = cache != NULL ? ++cache->issued : 0;
 
             ps->handler = ngx_http_auth_jwt_key_request_handler;
             ps->data = kr;
@@ -2077,10 +2602,15 @@ ngx_http_auth_jwt_load_keys(ngx_http_request_t *r,
                               "auth_jwt: failed to subrequest: \"%V\"", &url);
                 continue;
             }
+            if (cache != NULL) {
+                cache->fetched = ngx_http_auth_jwt_now_ms();
+            }
+
             ctx->subrequest++;
+            issued++;
         }
 
-        if (ctx->subrequest > 0) {
+        if (issued > 0) {
             return NGX_AGAIN;
         }
     }
@@ -2523,6 +3053,46 @@ ngx_http_auth_jwt_validate(ngx_http_request_t *r,
         return ngx_http_auth_jwt_validate_variable(r, cf, ctx);
     }
 
+    /* the issuer may have rotated keys: refetch once when the kid is unknown */
+    if (cf->key_cache.refresh_on_miss && cf->key_cache.time > 0
+        && !ctx->refreshed)
+    {
+        kid = nxe_jwx_token_kid(ctx->jwx_token);
+
+        if (kid != NULL && kid->len > 0
+            && !ngx_http_auth_jwt_gens_has_kid(ctx, kid))
+        {
+            ngx_uint_t i;
+            ngx_flag_t due = 0;
+            ngx_http_auth_jwt_key_request_t *kr;
+
+            ctx->refreshed = 1;
+
+            if (cf->key.requests != NULL) {
+                kr = cf->key.requests->elts;
+                for (i = 0; i < cf->key.requests->nelts; i++) {
+                    if (kr[i].cache != NULL
+                        && ngx_http_auth_jwt_key_cache_refresh_due(
+                            kr[i].cache))
+                    {
+                        due = 1;
+                    }
+                }
+            }
+
+            if (due) {
+                ngx_int_t rc = ngx_http_auth_jwt_load_keys(r, cf, ctx, 1);
+
+                if (rc == NGX_AGAIN) {
+                    return NGX_AGAIN;
+                }
+                if (rc == NGX_ERROR) {
+                    return NGX_ERROR;
+                }
+            }
+        }
+    }
+
     if (!ctx->keys || ngx_http_auth_jwt_keystore_count(ctx->keys) == 0) {
         ngx_log_error(NGX_LOG_INFO, r->connection->log, 0,
                       "auth_jwt: rejected due to without signature key");
@@ -2611,7 +3181,11 @@ ngx_http_auth_jwt_handler(ngx_http_request_t *r, ngx_int_t phase)
             return ngx_http_auth_jwt_http_error();
         }
 
-        if (ngx_http_auth_jwt_validate(r, cf, ctx) == NGX_ERROR) {
+        rc = ngx_http_auth_jwt_validate(r, cf, ctx);
+        if (rc == NGX_AGAIN) {
+            return NGX_AGAIN;
+        }
+        if (rc == NGX_ERROR) {
             return ngx_http_auth_jwt_http_error();
         }
 
@@ -2683,7 +3257,7 @@ ngx_http_auth_jwt_handler(ngx_http_request_t *r, ngx_int_t phase)
     }
 
     /* load keys */
-    rc = ngx_http_auth_jwt_load_keys(r, cf, ctx);
+    rc = ngx_http_auth_jwt_load_keys(r, cf, ctx, 0);
     if (rc == NGX_AGAIN) {
         return NGX_AGAIN;
     }
@@ -2692,7 +3266,11 @@ ngx_http_auth_jwt_handler(ngx_http_request_t *r, ngx_int_t phase)
     }
 
     /* validate */
-    if (ngx_http_auth_jwt_validate(r, cf, ctx) == NGX_ERROR) {
+    rc = ngx_http_auth_jwt_validate(r, cf, ctx);
+    if (rc == NGX_AGAIN) {
+        return NGX_AGAIN;
+    }
+    if (rc == NGX_ERROR) {
         return ngx_http_auth_jwt_http_error();
     }
 
@@ -2817,6 +3395,30 @@ ngx_http_auth_jwt_keystore_append(ngx_http_auth_jwt_keystore_t *dst,
     }
 
     return NGX_OK;
+}
+
+
+static void
+ngx_http_auth_jwt_keystore_remove(ngx_http_auth_jwt_keystore_t *ks,
+    nxe_jwx_jwks_t *jwks)
+{
+    ngx_uint_t i;
+    nxe_jwx_jwks_t **slot;
+
+    if (ks == NULL || ks->keysets == NULL) {
+        return;
+    }
+
+    slot = ks->keysets->elts;
+
+    for (i = 0; i < ks->keysets->nelts; i++) {
+        if (slot[i] == jwks) {
+            ngx_memmove(&slot[i], &slot[i + 1],
+                        (ks->keysets->nelts - i - 1) * sizeof(*slot));
+            ks->keysets->nelts--;
+            return;
+        }
+    }
 }
 
 
