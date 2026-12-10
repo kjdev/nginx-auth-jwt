@@ -1,0 +1,11 @@
+{
+  "keys": [
+    {
+      "kty": "oct",
+      "use": "sig",
+      "kid": "test2",
+      "k": "ZGVjb3k",
+      "alg": "HS384"
+    }
+  ]
+}
