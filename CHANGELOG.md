@@ -5,6 +5,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Added
+
+- Add the `auth_jwt_key_cache time [refresh_on_miss]` directive, compatible with NGINX Plus
+  - Keeps keys from `auth_jwt_key_request` with a fixed URI in the worker for `time`; the default `0` fetches on every request
+  - `refresh_on_miss` refetches the keys before expiry when the token's non-empty `kid` matches no cached key, at most once per second per cache entry per worker
+  - `auth_jwt_key_file` and variable URIs are not cached
+  - A response other than 200, or one without any key, counts as a failed fetch and the unexpired cache keeps being used
+
 ### Changed
 
 - Log a warning when an HMAC (HS256/HS384/HS512) key is shorter than the hash output required by RFC 7518 section 3.2. Verification still proceeds, so existing short keys keep working
