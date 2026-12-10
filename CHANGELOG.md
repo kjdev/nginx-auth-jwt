@@ -3,6 +3,24 @@
 The format is based on [Keep a Changelog](https://keepachangelog.com/),
 and this project adheres to [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Changed
+
+- Log a warning when an HMAC (HS256/HS384/HS512) key is shorter than the hash output required by RFC 7518 section 3.2. Verification still proceeds, so existing short keys keep working
+
+### Fixed
+
+- Fix a possible NULL dereference when resolving the variable given to `token=`. `ngx_http_get_indexed_variable()` can return NULL on an internal error, which was not checked, so a worker could crash
+- Fix `auth_jwt_key_request` treating a variable whose index is 0 as a static URL. The request was then sent to an unset URL instead of the value of the variable
+- Guard the prefix variable handler against `size_t` underflow when the variable name is shorter than the prefix. nginx's calling convention does not reach this case today, so there is no behavioral change
+
+### Dependencies
+
+- Bumped the [nxe-jwx](https://github.com/kjdev/nxe-jwx) submodule from 0.4.0 to 0.5.0
+  - Adds the HMAC key length warning; removes the `NXE_JWX_VERSION*` macros, which had stayed at 0.1.0
+  - This module does not use the removed macros, so there is no behavioral change other than the warning
+
 ## [0.15.1] - 2026-11-11
 
 ### Fixed
