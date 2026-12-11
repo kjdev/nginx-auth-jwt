@@ -90,7 +90,7 @@ static char *ngx_http_auth_jwt_merge_loc_conf(ngx_conf_t *cf, void *parent,
 static ngx_int_t ngx_http_auth_jwt_merge_revocation(ngx_array_t **child,
     ngx_array_t *parent);
 
-static void ngx_http_auth_jwt_revocation_tree_cleanup(void *data);
+static void ngx_http_auth_jwt_revocation_file_cleanup(void *data);
 
 static ngx_int_t ngx_http_auth_jwt_preaccess_handler(ngx_http_request_t *r);
 static ngx_int_t ngx_http_auth_jwt_access_handler(ngx_http_request_t *r);
@@ -98,6 +98,31 @@ static ngx_int_t ngx_http_auth_jwt_handler(ngx_http_request_t *r,
     ngx_int_t phase);
 
 static void ngx_http_auth_jwt_cleanup(void *data);
+
+typedef struct {
+    time_t           mtime;
+    off_t            size;
+    ngx_file_uniq_t  uniq;
+} ngx_http_auth_jwt_revocation_sig_t;
+
+typedef struct ngx_http_auth_jwt_revocation_file_s
+    ngx_http_auth_jwt_revocation_file_t;
+
+/* One revocation list file, shared per path and private to each worker */
+struct ngx_http_auth_jwt_revocation_file_s {
+    char                                *path;
+    nxe_json_t                          *tree;
+    ngx_msec_t                           interval;    /* 0: load time only */
+    ngx_msec_t                           last_check;
+    ngx_http_auth_jwt_revocation_sig_t   sig;
+    ngx_http_auth_jwt_revocation_sig_t   failed_sig;
+    unsigned                             has_failed:1;
+    unsigned                             stat_failed:1;
+    ngx_http_auth_jwt_revocation_file_t *next;
+};
+
+/* Registry used only while parsing a configuration; reset in pre_conf */
+static ngx_http_auth_jwt_revocation_file_t *ngx_http_auth_jwt_revocation_files;
 
 typedef struct {
     ngx_http_complex_value_t  value;
@@ -112,8 +137,8 @@ typedef struct {
     ngx_flag_t   enabled;
     ngx_str_t    realm;
     struct {
-        ngx_array_t *subs;          /* array of nxe_json_t * (object trees) */
-        ngx_array_t *kids;          /* array of nxe_json_t * (object trees) */
+        ngx_array_t *subs;          /* array of revocation_file_t * */
+        ngx_array_t *kids;          /* array of revocation_file_t * */
     } revocation;
     struct {
         ngx_array_t                  *files;
@@ -287,7 +312,7 @@ static ngx_command_t ngx_http_auth_jwt_commands[] = {
     { ngx_string("auth_jwt_revocation_list_sub"),
       NGX_HTTP_MAIN_CONF | NGX_HTTP_SRV_CONF | NGX_HTTP_LOC_CONF |
       NGX_HTTP_LMT_CONF
-      | NGX_CONF_TAKE1,
+      | NGX_CONF_TAKE12,
       ngx_http_auth_jwt_conf_set_revocation,
       NGX_HTTP_LOC_CONF_OFFSET,
       offsetof(ngx_http_auth_jwt_loc_conf_t, revocation.subs),
@@ -295,7 +320,7 @@ static ngx_command_t ngx_http_auth_jwt_commands[] = {
     { ngx_string("auth_jwt_revocation_list_kid"),
       NGX_HTTP_MAIN_CONF | NGX_HTTP_SRV_CONF | NGX_HTTP_LOC_CONF |
       NGX_HTTP_LMT_CONF
-      | NGX_CONF_TAKE1,
+      | NGX_CONF_TAKE12,
       ngx_http_auth_jwt_conf_set_revocation,
       NGX_HTTP_LOC_CONF_OFFSET,
       offsetof(ngx_http_auth_jwt_loc_conf_t, revocation.kids),
@@ -521,86 +546,237 @@ ngx_http_auth_jwt_key_import_file(ngx_pool_t *pool,
 }
 
 /*
- * Free one parsed revocation tree.  Registered as a per-tree pool cleanup
- * at parse time so each nxe_json tree is released exactly once when the
- * configuration pool is destroyed (e.g. on master reload), regardless of
- * how many loc_conf revocation arrays reference it after merge.
+ * Free the tree a revocation file entry currently holds.  Registered as a
+ * per-entry pool cleanup so the tree is released exactly once when the
+ * configuration pool is destroyed, regardless of how many loc_conf arrays
+ * share the entry and how many times the tree was swapped at runtime.
  */
 static void
-ngx_http_auth_jwt_revocation_tree_cleanup(void *data)
+ngx_http_auth_jwt_revocation_file_cleanup(void *data)
 {
-    nxe_json_free((nxe_json_t *) data);
+    ngx_http_auth_jwt_revocation_file_t *e = data;
+
+    nxe_json_free(e->tree);
+    e->tree = NULL;
+}
+
+static ngx_inline ngx_uint_t
+ngx_http_auth_jwt_revocation_sig_equal(
+    const ngx_http_auth_jwt_revocation_sig_t *a,
+    const ngx_http_auth_jwt_revocation_sig_t *b)
+{
+    return a->mtime == b->mtime && a->size == b->size && a->uniq == b->uniq;
 }
 
 /*
- * Load a revocation list file, parse it into an nxe_json object tree and
- * store the tree in *list (an array of nxe_json_t *).  The directive may
- * be repeated, accumulating one tree per file; lookups walk every tree's
- * keys as a union.
+ * Read and parse a revocation list file into an object tree.
  *
- * Trees are stored newest-file-first within a block: on a duplicate key
- * across repeated directives the validator's first-match then resolves to
- * the latest file, matching the old json_object_set_new overwrite
- * (last-file-wins) semantics.  Merge still appends parent trees after the
- * child's, so child blocks keep precedence over parent blocks.
- *
- * Returns 0 on success, non-zero on failure.
+ * The signature is taken from the opened descriptor so it describes the
+ * bytes actually read, even if the file is replaced during the load.
+ * `pool` only holds the read buffer (and is the logging context of the
+ * parser); the returned tree is malloc-backed and owned by the caller.
  */
-static int
-ngx_http_auth_jwt_fill_revocation_list_by_file(ngx_conf_t *cf,
-    ngx_array_t **list, const char *path)
+static ngx_int_t
+ngx_http_auth_jwt_revocation_load(ngx_pool_t *pool, const char *path,
+    nxe_json_t **tree, ngx_http_auth_jwt_revocation_sig_t *sig)
 {
     ngx_str_t contents;
     ngx_file_info_t fi;
     ngx_fd_t fd;
     ssize_t n;
-    nxe_json_t *tree;
-    nxe_json_t **slot;
-    ngx_pool_cleanup_t *cln;
+    nxe_json_t *parsed;
 
     if (path == NULL) {
-        return 1;
+        return NGX_ERROR;
     }
 
     fd = ngx_open_file(path, NGX_FILE_RDONLY, NGX_FILE_OPEN, 0);
     if (fd == NGX_INVALID_FILE) {
-        return 1;
+        return NGX_ERROR;
     }
 
     if (ngx_fd_info(fd, &fi) == NGX_FILE_ERROR) {
         ngx_close_file(fd);
-        return 1;
+        return NGX_ERROR;
     }
 
     if (ngx_file_size(&fi) <= 0
         || (size_t) ngx_file_size(&fi) > NXE_JSON_MAX_SIZE)
     {
         ngx_close_file(fd);
-        return 1;
+        return NGX_ERROR;
     }
 
+    sig->mtime = ngx_file_mtime(&fi);
+    sig->size = ngx_file_size(&fi);
+    sig->uniq = ngx_file_uniq(&fi);
+
     contents.len = (size_t) ngx_file_size(&fi);
-    contents.data = ngx_pnalloc(cf->pool, contents.len);
+    contents.data = ngx_pnalloc(pool, contents.len);
     if (contents.data == NULL) {
         ngx_close_file(fd);
-        return 1;
+        return NGX_ERROR;
     }
 
     n = ngx_read_fd(fd, contents.data, contents.len);
     ngx_close_file(fd);
 
     if (n < 0 || (size_t) n != contents.len) {
-        return 1;
+        return NGX_ERROR;
     }
 
-    tree = nxe_json_parse(&contents, cf->pool);
-    if (tree == NULL) {
-        return 1;
+    parsed = nxe_json_parse(&contents, pool);
+    if (parsed == NULL) {
+        return NGX_ERROR;
     }
 
-    if (!nxe_json_is_object(tree)) {
+    if (!nxe_json_is_object(parsed)) {
+        nxe_json_free(parsed);
+        return NGX_ERROR;
+    }
+
+    *tree = parsed;
+
+    return NGX_OK;
+}
+
+/*
+ * Reload a revocation list when its file changed.
+ *
+ * Called before every lookup; the common case is a single unsigned
+ * comparison against the event loop's cached clock.  stat() runs at most
+ * once per `interval` per worker, and the file is re-read only when its
+ * signature changed.
+ *
+ * Any failure keeps the previous tree: dropping it would silently
+ * re-admit revoked tokens.  The failing signature is remembered so a bad
+ * file is neither re-parsed nor re-logged until it changes again.
+ */
+static void
+ngx_http_auth_jwt_revocation_refresh(
+    ngx_http_auth_jwt_revocation_file_t *e, ngx_log_t *log)
+{
+    ngx_file_info_t fi;
+    ngx_http_auth_jwt_revocation_sig_t sig, loaded;
+    nxe_json_t *tree;
+    ngx_pool_t *pool;
+    ngx_int_t rc;
+
+    if (e->interval == 0
+        || (ngx_msec_t) (ngx_current_msec - e->last_check) < e->interval)
+    {
+        return;
+    }
+
+    e->last_check = ngx_current_msec;
+
+    if (ngx_file_info(e->path, &fi) == NGX_FILE_ERROR) {
+        if (!e->stat_failed) {
+            e->stat_failed = 1;
+            ngx_log_error(NGX_LOG_ERR, log, ngx_errno,
+                          "auth_jwt: revocation list \"%s\" is not"
+                          " accessible, keeping previous list", e->path);
+        }
+        return;
+    }
+
+    e->stat_failed = 0;
+
+    sig.mtime = ngx_file_mtime(&fi);
+    sig.size = ngx_file_size(&fi);
+    sig.uniq = ngx_file_uniq(&fi);
+
+    if (ngx_http_auth_jwt_revocation_sig_equal(&sig, &e->sig)) {
+        return;
+    }
+
+    if (e->has_failed
+        && ngx_http_auth_jwt_revocation_sig_equal(&sig, &e->failed_sig))
+    {
+        return;
+    }
+
+    pool = ngx_create_pool(NGX_DEFAULT_POOL_SIZE, log);
+    if (pool == NULL) {
+        return;
+    }
+
+    rc = ngx_http_auth_jwt_revocation_load(pool, e->path, &tree, &loaded);
+
+    ngx_destroy_pool(pool);
+
+    if (rc != NGX_OK) {
+        e->failed_sig = sig;
+        e->has_failed = 1;
+        ngx_log_error(NGX_LOG_ERR, log, 0,
+                      "auth_jwt: failed to reload revocation list \"%s\","
+                      " keeping previous list", e->path);
+        return;
+    }
+
+    nxe_json_free(e->tree);
+    e->tree = tree;
+    e->sig = loaded;
+    e->has_failed = 0;
+
+    ngx_log_error(NGX_LOG_NOTICE, log, 0,
+                  "auth_jwt: reloaded revocation list \"%s\"", e->path);
+}
+
+/*
+ * Find or create the entry for `path`.  Entries are shared per path so the
+ * same file referenced from several blocks is stat()ed and parsed once.
+ *
+ * An entry follows file changes when any directive naming it set a
+ * `reload=` interval; the shortest interval wins.
+ */
+static ngx_http_auth_jwt_revocation_file_t *
+ngx_http_auth_jwt_revocation_file_get(ngx_conf_t *cf, const char *path,
+    ngx_msec_t interval)
+{
+    ngx_http_auth_jwt_revocation_file_t *e;
+    ngx_pool_cleanup_t *cln;
+    nxe_json_t *tree;
+    ngx_http_auth_jwt_revocation_sig_t sig;
+    ngx_pool_t *tmp;
+    ngx_int_t rc;
+
+    for (e = ngx_http_auth_jwt_revocation_files; e != NULL; e = e->next) {
+        if (ngx_strcmp(e->path, path) == 0) {
+            if (interval != 0
+                && (e->interval == 0 || interval < e->interval))
+            {
+                e->interval = interval;
+            }
+            return e;
+        }
+    }
+
+    tmp = ngx_create_pool(NGX_DEFAULT_POOL_SIZE, cf->log);
+    if (tmp == NULL) {
+        return NULL;
+    }
+
+    rc = ngx_http_auth_jwt_revocation_load(tmp, path, &tree, &sig);
+
+    ngx_destroy_pool(tmp);
+
+    if (rc != NGX_OK) {
+        return NULL;
+    }
+
+    e = ngx_pcalloc(cf->pool, sizeof(ngx_http_auth_jwt_revocation_file_t));
+    if (e == NULL) {
         nxe_json_free(tree);
-        return 1;
+        return NULL;
+    }
+
+    e->path = (char *) ngx_http_auth_jwt_strdup(cf->pool,
+                                                (u_char *) path,
+                                                ngx_strlen(path));
+    if (e->path == NULL) {
+        nxe_json_free(tree);
+        return NULL;
     }
 
     /* nxe_json trees are malloc-based; tie their lifetime to the config
@@ -608,13 +784,54 @@ ngx_http_auth_jwt_fill_revocation_list_by_file(ngx_conf_t *cf,
     cln = ngx_pool_cleanup_add(cf->pool, 0);
     if (cln == NULL) {
         nxe_json_free(tree);
+        return NULL;
+    }
+
+    e->tree = tree;
+    e->sig = sig;
+    e->interval = interval;
+    e->last_check = ngx_current_msec;
+
+    cln->handler = ngx_http_auth_jwt_revocation_file_cleanup;
+    cln->data = e;
+
+    e->next = ngx_http_auth_jwt_revocation_files;
+    ngx_http_auth_jwt_revocation_files = e;
+
+    return e;
+}
+
+/*
+ * Load a revocation list file and add its entry to *list (an array of
+ * ngx_http_auth_jwt_revocation_file_t *).  The directive may be repeated,
+ * accumulating one entry per file; lookups walk every entry's keys as a
+ * union.
+ *
+ * Entries are stored newest-file-first within a block: on a duplicate key
+ * across repeated directives the validator's first-match then resolves to
+ * the latest file (last-file-wins).  Merge still appends parent entries
+ * after the child's, so child blocks keep precedence over parent blocks.
+ *
+ * Returns 0 on success, non-zero on failure.
+ */
+static int
+ngx_http_auth_jwt_fill_revocation_list_by_file(ngx_conf_t *cf,
+    ngx_array_t **list, const char *path, ngx_msec_t interval)
+{
+    ngx_http_auth_jwt_revocation_file_t *e, **slot;
+
+    if (path == NULL) {
         return 1;
     }
-    cln->handler = ngx_http_auth_jwt_revocation_tree_cleanup;
-    cln->data = tree;
+
+    e = ngx_http_auth_jwt_revocation_file_get(cf, path, interval);
+    if (e == NULL) {
+        return 1;
+    }
 
     if (*list == NULL) {
-        *list = ngx_array_create(cf->pool, 1, sizeof(nxe_json_t *));
+        *list = ngx_array_create(cf->pool, 1,
+                                 sizeof(ngx_http_auth_jwt_revocation_file_t *));
         if (*list == NULL) {
             return 1;
         }
@@ -626,13 +843,13 @@ ngx_http_auth_jwt_fill_revocation_list_by_file(ngx_conf_t *cf,
     }
 
     if ((*list)->nelts > 1) {
-        nxe_json_t **elts = (*list)->elts;
+        ngx_http_auth_jwt_revocation_file_t **elts = (*list)->elts;
 
         ngx_memmove(&elts[1], &elts[0],
-                    ((*list)->nelts - 1) * sizeof(nxe_json_t *));
-        elts[0] = tree;
+                    ((*list)->nelts - 1) * sizeof(*elts));
+        elts[0] = e;
     } else {
-        *slot = tree;
+        *slot = e;
     }
 
     return 0;
@@ -993,8 +1210,9 @@ ngx_http_auth_jwt_conf_set_revocation(ngx_conf_t *cf,
     ngx_command_t *cmd, void *conf)
 {
     char *file;
-    ngx_str_t *value;
+    ngx_str_t *value, s;
     ngx_array_t **revocation;
+    ngx_msec_t interval = 0;
     char *p = conf;
 
     revocation = (ngx_array_t **) (p + cmd->offset);
@@ -1003,6 +1221,27 @@ ngx_http_auth_jwt_conf_set_revocation(ngx_conf_t *cf,
 
     if (value[1].len == 0) {
         return "is empty";
+    }
+
+    if (cf->args->nelts == 3) {
+        if (ngx_strncmp(value[2].data, "reload=", 7) != 0) {
+            ngx_conf_log_error(NGX_LOG_EMERG, cf, 0,
+                               "invalid parameter \"%V\"", &value[2]);
+            return NGX_CONF_ERROR;
+        }
+
+        s.data = value[2].data + 7;
+        s.len = value[2].len - 7;
+
+        interval = (s.len == 0) ? (ngx_msec_t) NGX_ERROR
+                                : (ngx_msec_t) ngx_parse_time(&s, 0);
+
+        if (interval == (ngx_msec_t) NGX_ERROR || interval < 1000) {
+            ngx_conf_log_error(NGX_LOG_EMERG, cf, 0,
+                               "invalid reload interval \"%V\""
+                               " (minimum is 1s)", &value[2]);
+            return NGX_CONF_ERROR;
+        }
     }
 
     if (ngx_conf_full_name(cf->cycle, &value[1], 1) != NGX_OK) {
@@ -1018,7 +1257,8 @@ ngx_http_auth_jwt_conf_set_revocation(ngx_conf_t *cf,
         return "failed to allocate file";
     }
 
-    if (ngx_http_auth_jwt_fill_revocation_list_by_file(cf, revocation, file)
+    if (ngx_http_auth_jwt_fill_revocation_list_by_file(cf, revocation, file,
+                                                       interval)
         != 0)
     {
         ngx_conf_log_error(NGX_LOG_EMERG, cf, 0,
@@ -1618,6 +1858,8 @@ static ngx_int_t
 ngx_http_auth_jwt_pre_conf(ngx_conf_t *cf)
 {
     ngx_http_variable_t *var, *v;
+
+    ngx_http_auth_jwt_revocation_files = NULL;
 
     for (v = ngx_http_auth_jwt_vars; v->name.len; v++) {
         var = ngx_http_add_variable(cf, &v->name, v->flags);
@@ -2939,7 +3181,7 @@ ngx_http_auth_jwt_validate(ngx_http_request_t *r,
     algorithm = nxe_jwx_token_alg(ctx->jwx_token);
 
     if (cf->revocation.subs != NULL) {
-        nxe_json_t **trees = cf->revocation.subs->elts;
+        ngx_http_auth_jwt_revocation_file_t **files = cf->revocation.subs->elts;
         nxe_json_t *sub_v;
         ngx_str_t sub_str;
         ngx_str_t empty = ngx_null_string;
@@ -2951,7 +3193,11 @@ ngx_http_auth_jwt_validate(ngx_http_request_t *r,
         }
 
         for (t = 0; t < cf->revocation.subs->nelts; t++) {
-            nxe_json_t *value = nxe_json_object_get_ns(trees[t], &sub_str);
+            nxe_json_t *value;
+
+            ngx_http_auth_jwt_revocation_refresh(files[t],
+                                                 r->connection->log);
+            value = nxe_json_object_get_ns(files[t]->tree, &sub_str);
 
             if (value != NULL) {
                 ngx_str_t *msg = nxe_json_stringify_compact(value, r->pool);
@@ -2967,7 +3213,7 @@ ngx_http_auth_jwt_validate(ngx_http_request_t *r,
     kid = nxe_jwx_token_kid(ctx->jwx_token);
 
     if (cf->revocation.kids != NULL) {
-        nxe_json_t **trees = cf->revocation.kids->elts;
+        ngx_http_auth_jwt_revocation_file_t **files = cf->revocation.kids->elts;
         ngx_str_t empty = ngx_null_string;
         ngx_uint_t t;
 
@@ -2982,7 +3228,11 @@ ngx_http_auth_jwt_validate(ngx_http_request_t *r,
         ngx_str_t kid_str = *kid;
 
         for (t = 0; t < cf->revocation.kids->nelts; t++) {
-            nxe_json_t *value = nxe_json_object_get_ns(trees[t], &kid_str);
+            nxe_json_t *value;
+
+            ngx_http_auth_jwt_revocation_refresh(files[t],
+                                                 r->connection->log);
+            value = nxe_json_object_get_ns(files[t]->tree, &kid_str);
 
             if (value != NULL) {
                 ngx_str_t *msg = nxe_json_stringify_compact(value, r->pool);
