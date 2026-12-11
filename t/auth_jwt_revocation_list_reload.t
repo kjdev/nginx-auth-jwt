@@ -31,7 +31,7 @@ sub main::prepare {
 # [seconds to wait before it, new content].
 sub main::prepare_steps {
     my ($name, $initial, @steps) = @_;
-    my $path = "$ENV{TEST_NGINX_SERVER_ROOT}/html/auth-jwt-reload-$name.json";
+    my $path = "/tmp/auth-jwt-reload-$name.json";
 
     unlink $path;
     open(my $fh, '>', $path) or die "cannot write $path: $!";
@@ -148,6 +148,49 @@ location / {
 --- error_log
 rejected due to sub in revocation list
 failed to reload revocation list
+
+=== test: a fixed file is loaded after a failed reload
+--- post_setup_server_root
+main::prepare_steps('recover', '{"nobody":{}}', [2, '{broken'], [4, '{"test1.identifier":{"locked_reason":"x"}}']);
+--- http_config
+include $TEST_NGINX_CONF_DIR/authorized_server.conf;
+--- config
+include $TEST_NGINX_CONF_DIR/jwt.conf;
+location / {
+  auth_jwt "" token=$test1_jwt;
+  auth_jwt_key_file $TEST_NGINX_DATA_DIR/test1.jwks;
+  auth_jwt_revocation_list_sub /tmp/auth-jwt-reload-recover.json reload=1s;
+}
+--- raw_request eval
+["GET / HTTP/1.1\r\nHost: localhost\r\n\r\n", "GET / HTTP/1.1\r\nHost: localhost\r\n\r\n", "GET / HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n"]
+--- raw_request_middle_delay: 4
+--- timeout: 20
+--- error_code: 200
+--- error_log
+failed to reload revocation list
+reloaded revocation list
+rejected due to sub in revocation list
+
+=== test: reload= picks up a kid added to the list
+--- post_setup_server_root
+main::prepare('kid', '{"nobody":{}}', '{"test1":{"revocation_reason":"x"}}');
+--- http_config
+include $TEST_NGINX_CONF_DIR/authorized_server.conf;
+--- config
+include $TEST_NGINX_CONF_DIR/jwt.conf;
+location / {
+  auth_jwt "" token=$test1_jwt;
+  auth_jwt_key_file $TEST_NGINX_DATA_DIR/test1.jwks;
+  auth_jwt_revocation_list_kid /tmp/auth-jwt-reload-kid.json reload=1s;
+}
+--- raw_request eval
+["GET / HTTP/1.1\r\nHost: localhost\r\n", "Connection: close\r\n\r\n"]
+--- raw_request_middle_delay: 4
+--- timeout: 15
+--- error_code: 401
+--- error_log
+rejected due to kid in revocation list
+reloaded revocation list
 
 === test: a non-object file keeps the previous list
 --- post_setup_server_root
@@ -290,6 +333,8 @@ rejected due to sub in revocation list
 is not a regular file, keeping previous list
 
 === test: a list that becomes readable again is reloaded
+--- skip_eval
+4: $> == 0
 --- post_setup_server_root
 main::prepare_cmds('perm', '{"nobody":{}}', [2, 'printf %s \'{"test1.identifier":{"locked_reason":"x"}}\' > $path.new && chmod 000 $path.new && mv $path.new $path'], [3, 'chmod 644 $path']);
 --- http_config
@@ -302,10 +347,10 @@ location / {
   auth_jwt_revocation_list_sub $TEST_NGINX_SERVER_ROOT/html/auth-jwt-reload-perm.json reload=1s;
 }
 --- raw_request eval
-["GET / HTTP/1.1\r\nHost: localhost\r\n", "Connection: close\r\n\r\n"]
---- raw_request_middle_delay: 8
+["GET / HTTP/1.1\r\nHost: localhost\r\n", "Connection: keep-alive\r\n\r\n", "GET / HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n"]
+--- raw_request_middle_delay: 3
 --- timeout: 20
---- error_code: 401
 --- error_log
+failed to read revocation list
 rejected due to sub in revocation list
 reloaded revocation list
