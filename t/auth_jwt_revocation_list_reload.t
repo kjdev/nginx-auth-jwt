@@ -27,6 +27,25 @@ sub main::prepare {
     system("(sleep 2; $cmd) >/dev/null 2>&1 &");
 }
 
+# Replace the list several times from a background process.  Each step is
+# [seconds to wait before it, new content].
+sub main::prepare_steps {
+    my ($name, $initial, @steps) = @_;
+    my $path = "/tmp/auth-jwt-reload-$name.json";
+
+    unlink $path;
+    open(my $fh, '>', $path) or die "cannot write $path: $!";
+    print $fh $initial;
+    close($fh);
+
+    my $cmd = join('; ', map {
+        my ($wait, $content) = @$_;
+        "sleep $wait; printf '%s' '$content' > $path.new && mv $path.new $path";
+    } @steps);
+
+    system("($cmd) >/dev/null 2>&1 &");
+}
+
 run_tests();
 
 __DATA__
@@ -108,6 +127,49 @@ location / {
 --- error_log
 rejected due to sub in revocation list
 failed to reload revocation list
+
+=== test: a fixed file is loaded after a failed reload
+--- post_setup_server_root
+main::prepare_steps('recover', '{"nobody":{}}', [2, '{broken'], [4, '{"test1.identifier":{"locked_reason":"x"}}']);
+--- http_config
+include $TEST_NGINX_CONF_DIR/authorized_server.conf;
+--- config
+include $TEST_NGINX_CONF_DIR/jwt.conf;
+location / {
+  auth_jwt "" token=$test1_jwt;
+  auth_jwt_key_file $TEST_NGINX_DATA_DIR/test1.jwks;
+  auth_jwt_revocation_list_sub /tmp/auth-jwt-reload-recover.json reload=1s;
+}
+--- raw_request eval
+["GET / HTTP/1.1\r\nHost: localhost\r\n\r\n", "GET / HTTP/1.1\r\nHost: localhost\r\n\r\n", "GET / HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n"]
+--- raw_request_middle_delay: 4
+--- timeout: 20
+--- error_code: 200
+--- error_log
+failed to reload revocation list
+reloaded revocation list
+rejected due to sub in revocation list
+
+=== test: reload= picks up a kid added to the list
+--- post_setup_server_root
+main::prepare('kid', '{"nobody":{}}', '{"test1":{"revocation_reason":"x"}}');
+--- http_config
+include $TEST_NGINX_CONF_DIR/authorized_server.conf;
+--- config
+include $TEST_NGINX_CONF_DIR/jwt.conf;
+location / {
+  auth_jwt "" token=$test1_jwt;
+  auth_jwt_key_file $TEST_NGINX_DATA_DIR/test1.jwks;
+  auth_jwt_revocation_list_kid /tmp/auth-jwt-reload-kid.json reload=1s;
+}
+--- raw_request eval
+["GET / HTTP/1.1\r\nHost: localhost\r\n", "Connection: close\r\n\r\n"]
+--- raw_request_middle_delay: 4
+--- timeout: 15
+--- error_code: 401
+--- error_log
+rejected due to kid in revocation list
+reloaded revocation list
 
 === test: a non-object file keeps the previous list
 --- post_setup_server_root
