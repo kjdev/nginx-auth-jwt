@@ -179,7 +179,7 @@ Use the `error` parameter in `auth_jwt_require` to explicitly return 403 when ap
 auth_jwt_require $valid_role error=403;
 ```
 
-Use `auth_jwt_revocation_list_sub` and `auth_jwt_revocation_list_kid` to deny specific tokens by `sub` or `kid`. Matching entries return 403.
+Use `auth_jwt_revocation_list_sub` and `auth_jwt_revocation_list_kid` to deny specific tokens by `sub` or `kid`. Matching entries are rejected with 401.
 
 ## Revocation List Updates
 
