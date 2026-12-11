@@ -80,6 +80,18 @@ The revocation list file format:
 }
 ```
 
+To apply changes to the revocation list without reloading nginx, specify `reload=`:
+
+```nginx
+location / {
+    auth_jwt                     "closed site";
+    auth_jwt_key_file            conf/keys.json;
+    auth_jwt_revocation_list_sub /path/to/lockeduserslist.json reload=10s;
+}
+```
+
+Replace the list by writing a temporary file and calling `rename`.
+
 ### Required Claims Validation
 
 Validate specific claim values using operators:

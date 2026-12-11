@@ -237,12 +237,24 @@ authentication finalizes the request with 401/500 as before).
 ### auth_jwt_revocation_list_sub
 
 ```text
-Syntax:  auth_jwt_revocation_list_sub file;
+Syntax:  auth_jwt_revocation_list_sub file [reload=time];
 Default: -
 Context: http, server, location, limit_except
 ```
 
 Specifies a file containing a list of JWT `sub` claims that deny authentication. The file must be a JSON object where each key is a JWT `sub` value to block.
+
+With `reload=`, changes to the file are applied without reloading nginx.
+Each worker calls `stat()` on the file at most once per `time`, and re-reads it only when its modification time, size, or inode changes.
+The minimum `time` is `1s`, and the value is required.
+Without `reload=`, the file is read once when the configuration is loaded.
+
+- If a reload fails (file missing, invalid JSON, or not an object), the previous list is kept and an error is logged.
+- A file in the same failed state is not retried until it changes again.
+- A read failure at configuration load is a configuration error, with or without `reload=`.
+- The same file specified in several places shares one state per path. If any of them has `reload=`, the file is followed, using the shortest interval.
+- Workers check independently, so the time a change takes effect differs between workers by up to `time`.
+- Update the file by writing a temporary file and calling `rename`. The modification time has one-second granularity, so an overwrite within the same second and with the same size is not detected.
 
 File format:
 
@@ -269,7 +281,7 @@ Example file:
 ### auth_jwt_revocation_list_kid
 
 ```text
-Syntax:  auth_jwt_revocation_list_kid file;
+Syntax:  auth_jwt_revocation_list_kid file [reload=time];
 Default: -
 Context: http, server, location, limit_except
 ```
@@ -277,6 +289,8 @@ Context: http, server, location, limit_except
 Specifies a file containing a list of JWT `kid` (Key ID) header values that deny authentication. The file must be a JSON object where each key is a JWT `kid` value to revoke.
 
 > Note: Per [RFC 7515](https://datatracker.ietf.org/doc/html/rfc7515#page-11), `kid` is an optional parameter. However, when this directive is used, `kid` becomes **required** in the JWT header.
+
+`reload=` behaves the same as in [auth_jwt_revocation_list_sub](#auth_jwt_revocation_list_sub).
 
 File format:
 

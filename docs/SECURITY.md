@@ -179,7 +179,16 @@ Use the `error` parameter in `auth_jwt_require` to explicitly return 403 when ap
 auth_jwt_require $valid_role error=403;
 ```
 
-Use `auth_jwt_revocation_list_sub` and `auth_jwt_revocation_list_kid` to deny specific tokens by `sub` or `kid`. Matching entries return 403.
+Use `auth_jwt_revocation_list_sub` and `auth_jwt_revocation_list_kid` to deny specific tokens by `sub` or `kid`. Matching entries are rejected with 401.
+
+## Revocation List Updates
+
+A revocation list with `reload=` is monitored by each worker independently.
+
+- The time a change takes effect differs between workers by up to the `reload=` value. Use a short value when prompt revocation matters (minimum `1s`).
+- If a reload fails, the previous list is kept. Revocation is never disabled, but updates stay unapplied, so monitor the error log.
+- Update the file by writing a temporary file and calling `rename`. The modification time has one-second granularity, and an overwrite within the same second and with the same size is not detected.
+- Reloading is synchronous, so a worker is blocked while a large file is parsed (limit: 1 MiB).
 
 ## Known Limitations
 
