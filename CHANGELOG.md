@@ -13,6 +13,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   - `auth_jwt_key_file` and variable URIs are not cached
   - A response other than 200, or one without any key, counts as a failed fetch and the unexpired cache keeps being used
 
+- Add the `reload=time` parameter to `auth_jwt_revocation_list_sub` and `auth_jwt_revocation_list_kid`, so revocation list updates apply without reloading nginx
+  - Each worker checks the file at most once per `time` and re-reads it only when its modification time, size, or inode changes. `time` is required with a minimum of `1s`; without the parameter the file is read once at configuration load, as before
+  - If a reload fails (file missing, invalid JSON, or not an object), the previous list is kept and an error is logged
+  - The time a change takes effect differs between workers by up to `time`
+
 ### Changed
 
 - Log a warning when an HMAC (HS256/HS384/HS512) key is shorter than the hash output required by RFC 7518 section 3.2. Verification still proceeds, so existing short keys keep working
