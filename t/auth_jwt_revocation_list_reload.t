@@ -9,7 +9,7 @@ no_shuffle();
 # in between.
 sub main::prepare {
     my ($name, $initial, $action) = @_;
-    my $path = "/tmp/auth-jwt-reload-$name.json";
+    my $path = "$ENV{TEST_NGINX_SERVER_ROOT}/html/auth-jwt-reload-$name.json";
 
     unlink $path;
     open(my $fh, '>', $path) or die "cannot write $path: $!";
@@ -31,7 +31,7 @@ sub main::prepare {
 # [seconds to wait before it, new content].
 sub main::prepare_steps {
     my ($name, $initial, @steps) = @_;
-    my $path = "/tmp/auth-jwt-reload-$name.json";
+    my $path = "$ENV{TEST_NGINX_SERVER_ROOT}/html/auth-jwt-reload-$name.json";
 
     unlink $path;
     open(my $fh, '>', $path) or die "cannot write $path: $!";
@@ -60,7 +60,7 @@ include $TEST_NGINX_CONF_DIR/jwt.conf;
 location / {
   auth_jwt "" token=$test1_jwt;
   auth_jwt_key_file $TEST_NGINX_DATA_DIR/test1.jwks;
-  auth_jwt_revocation_list_sub /tmp/auth-jwt-reload-add.json reload=1s;
+  auth_jwt_revocation_list_sub $TEST_NGINX_SERVER_ROOT/html/auth-jwt-reload-add.json reload=1s;
 }
 --- raw_request eval
 ["GET / HTTP/1.1\r\nHost: localhost\r\n", "Connection: close\r\n\r\n"]
@@ -81,7 +81,7 @@ include $TEST_NGINX_CONF_DIR/jwt.conf;
 location / {
   auth_jwt "" token=$test1_jwt;
   auth_jwt_key_file $TEST_NGINX_DATA_DIR/test1.jwks;
-  auth_jwt_revocation_list_sub /tmp/auth-jwt-reload-del.json reload=1s;
+  auth_jwt_revocation_list_sub $TEST_NGINX_SERVER_ROOT/html/auth-jwt-reload-del.json reload=1s;
 }
 --- raw_request eval
 ["GET / HTTP/1.1\r\nHost: localhost\r\n", "Connection: close\r\n\r\n"]
@@ -99,7 +99,7 @@ include $TEST_NGINX_CONF_DIR/jwt.conf;
 location / {
   auth_jwt "" token=$test1_jwt;
   auth_jwt_key_file $TEST_NGINX_DATA_DIR/test1.jwks;
-  auth_jwt_revocation_list_sub /tmp/auth-jwt-reload-static.json;
+  auth_jwt_revocation_list_sub $TEST_NGINX_SERVER_ROOT/html/auth-jwt-reload-static.json;
 }
 --- raw_request eval
 ["GET / HTTP/1.1\r\nHost: localhost\r\n", "Connection: close\r\n\r\n"]
@@ -117,7 +117,7 @@ include $TEST_NGINX_CONF_DIR/jwt.conf;
 location / {
   auth_jwt "" token=$test1_jwt;
   auth_jwt_key_file $TEST_NGINX_DATA_DIR/test1.jwks;
-  auth_jwt_revocation_list_sub /tmp/auth-jwt-reload-broken.json reload=1s;
+  auth_jwt_revocation_list_sub $TEST_NGINX_SERVER_ROOT/html/auth-jwt-reload-broken.json reload=1s;
 }
 --- raw_request eval
 ["GET / HTTP/1.1\r\nHost: localhost\r\n", "Connection: close\r\n\r\n"]
@@ -138,7 +138,7 @@ include $TEST_NGINX_CONF_DIR/jwt.conf;
 location / {
   auth_jwt "" token=$test1_jwt;
   auth_jwt_key_file $TEST_NGINX_DATA_DIR/test1.jwks;
-  auth_jwt_revocation_list_sub /tmp/auth-jwt-reload-recover.json reload=1s;
+  auth_jwt_revocation_list_sub $TEST_NGINX_SERVER_ROOT/html/auth-jwt-reload-recover.json reload=1s;
 }
 --- raw_request eval
 ["GET / HTTP/1.1\r\nHost: localhost\r\n\r\n", "GET / HTTP/1.1\r\nHost: localhost\r\n\r\n", "GET / HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n"]
@@ -160,7 +160,7 @@ include $TEST_NGINX_CONF_DIR/jwt.conf;
 location / {
   auth_jwt "" token=$test1_jwt;
   auth_jwt_key_file $TEST_NGINX_DATA_DIR/test1.jwks;
-  auth_jwt_revocation_list_kid /tmp/auth-jwt-reload-kid.json reload=1s;
+  auth_jwt_revocation_list_kid $TEST_NGINX_SERVER_ROOT/html/auth-jwt-reload-kid.json reload=1s;
 }
 --- raw_request eval
 ["GET / HTTP/1.1\r\nHost: localhost\r\n", "Connection: close\r\n\r\n"]
@@ -181,7 +181,7 @@ include $TEST_NGINX_CONF_DIR/jwt.conf;
 location / {
   auth_jwt "" token=$test1_jwt;
   auth_jwt_key_file $TEST_NGINX_DATA_DIR/test1.jwks;
-  auth_jwt_revocation_list_sub /tmp/auth-jwt-reload-array.json reload=1s;
+  auth_jwt_revocation_list_sub $TEST_NGINX_SERVER_ROOT/html/auth-jwt-reload-array.json reload=1s;
 }
 --- raw_request eval
 ["GET / HTTP/1.1\r\nHost: localhost\r\n", "Connection: close\r\n\r\n"]
@@ -202,7 +202,7 @@ include $TEST_NGINX_CONF_DIR/jwt.conf;
 location / {
   auth_jwt "" token=$test1_jwt;
   auth_jwt_key_file $TEST_NGINX_DATA_DIR/test1.jwks;
-  auth_jwt_revocation_list_sub /tmp/auth-jwt-reload-gone.json reload=1s;
+  auth_jwt_revocation_list_sub $TEST_NGINX_SERVER_ROOT/html/auth-jwt-reload-gone.json reload=1s;
 }
 --- raw_request eval
 ["GET / HTTP/1.1\r\nHost: localhost\r\n", "Connection: close\r\n\r\n"]
@@ -218,13 +218,13 @@ is not accessible, keeping previous list
 main::prepare('shared', '{"nobody":{}}', '{"test1.identifier":{"locked_reason":"x"}}');
 --- http_config
 include $TEST_NGINX_CONF_DIR/authorized_server.conf;
-auth_jwt_revocation_list_sub /tmp/auth-jwt-reload-shared.json;
+auth_jwt_revocation_list_sub $TEST_NGINX_SERVER_ROOT/html/auth-jwt-reload-shared.json;
 --- config
 include $TEST_NGINX_CONF_DIR/jwt.conf;
 location / {
   auth_jwt "" token=$test1_jwt;
   auth_jwt_key_file $TEST_NGINX_DATA_DIR/test1.jwks;
-  auth_jwt_revocation_list_sub /tmp/auth-jwt-reload-shared.json reload=1s;
+  auth_jwt_revocation_list_sub $TEST_NGINX_SERVER_ROOT/html/auth-jwt-reload-shared.json reload=1s;
 }
 --- raw_request eval
 ["GET / HTTP/1.1\r\nHost: localhost\r\n", "Connection: close\r\n\r\n"]
