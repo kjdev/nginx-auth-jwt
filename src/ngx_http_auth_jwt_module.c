@@ -2192,7 +2192,7 @@ ngx_http_auth_jwt_merge_loc_conf(ngx_conf_t *cf, void *parent, void *child)
 static ngx_int_t
 ngx_http_auth_jwt_merge_revocation(ngx_array_t **child, ngx_array_t *parent)
 {
-    nxe_json_t **src, **slot;
+    ngx_http_auth_jwt_revocation_file_t **src, **slot;
     ngx_uint_t i;
 
     if (parent == NULL) {
