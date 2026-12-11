@@ -1,0 +1,229 @@
+use Test::Nginx::Socket 'no_plan';
+
+no_root_location();
+no_shuffle();
+
+# Write the initial revocation list, then replace it from a background
+# process two seconds later.  The request is held back for four seconds so
+# it is handled after the replacement, with reload=1s guaranteeing a stat()
+# in between.
+sub main::prepare {
+    my ($name, $initial, $action) = @_;
+    my $path = "/tmp/auth-jwt-reload-$name.json";
+
+    unlink $path;
+    open(my $fh, '>', $path) or die "cannot write $path: $!";
+    print $fh $initial;
+    close($fh);
+
+    my $cmd;
+    if ($action eq 'remove') {
+        $cmd = "rm -f $path";
+    } else {
+        my $tmp = "$path.new";
+        $cmd = "printf '%s' '$action' > $tmp && mv $tmp $path";
+    }
+
+    system("(sleep 2; $cmd) >/dev/null 2>&1 &");
+}
+
+run_tests();
+
+__DATA__
+
+=== test: reload= picks up a sub added to the list
+--- post_setup_server_root
+main::prepare('add', '{"nobody":{}}', '{"test1.identifier":{"locked_reason":"x"}}');
+--- http_config
+include $TEST_NGINX_CONF_DIR/authorized_server.conf;
+--- config
+include $TEST_NGINX_CONF_DIR/jwt.conf;
+location / {
+  auth_jwt "" token=$test1_jwt;
+  auth_jwt_key_file $TEST_NGINX_DATA_DIR/test1.jwks;
+  auth_jwt_revocation_list_sub /tmp/auth-jwt-reload-add.json reload=1s;
+}
+--- raw_request eval
+["GET / HTTP/1.1\r\nHost: localhost\r\n", "Connection: close\r\n\r\n"]
+--- raw_request_middle_delay: 4
+--- timeout: 15
+--- error_code: 401
+--- error_log
+rejected due to sub in revocation list
+reloaded revocation list
+
+=== test: reload= picks up a sub removed from the list
+--- post_setup_server_root
+main::prepare('del', '{"test1.identifier":{"locked_reason":"x"}}', '{"nobody":{}}');
+--- http_config
+include $TEST_NGINX_CONF_DIR/authorized_server.conf;
+--- config
+include $TEST_NGINX_CONF_DIR/jwt.conf;
+location / {
+  auth_jwt "" token=$test1_jwt;
+  auth_jwt_key_file $TEST_NGINX_DATA_DIR/test1.jwks;
+  auth_jwt_revocation_list_sub /tmp/auth-jwt-reload-del.json reload=1s;
+}
+--- raw_request eval
+["GET / HTTP/1.1\r\nHost: localhost\r\n", "Connection: close\r\n\r\n"]
+--- raw_request_middle_delay: 4
+--- timeout: 15
+--- error_code: 200
+
+=== test: without reload= the list is not followed
+--- post_setup_server_root
+main::prepare('static', '{"nobody":{}}', '{"test1.identifier":{"locked_reason":"x"}}');
+--- http_config
+include $TEST_NGINX_CONF_DIR/authorized_server.conf;
+--- config
+include $TEST_NGINX_CONF_DIR/jwt.conf;
+location / {
+  auth_jwt "" token=$test1_jwt;
+  auth_jwt_key_file $TEST_NGINX_DATA_DIR/test1.jwks;
+  auth_jwt_revocation_list_sub /tmp/auth-jwt-reload-static.json;
+}
+--- raw_request eval
+["GET / HTTP/1.1\r\nHost: localhost\r\n", "Connection: close\r\n\r\n"]
+--- raw_request_middle_delay: 4
+--- timeout: 15
+--- error_code: 200
+
+=== test: a broken file keeps the previous list
+--- post_setup_server_root
+main::prepare('broken', '{"test1.identifier":{"locked_reason":"x"}}', '{broken');
+--- http_config
+include $TEST_NGINX_CONF_DIR/authorized_server.conf;
+--- config
+include $TEST_NGINX_CONF_DIR/jwt.conf;
+location / {
+  auth_jwt "" token=$test1_jwt;
+  auth_jwt_key_file $TEST_NGINX_DATA_DIR/test1.jwks;
+  auth_jwt_revocation_list_sub /tmp/auth-jwt-reload-broken.json reload=1s;
+}
+--- raw_request eval
+["GET / HTTP/1.1\r\nHost: localhost\r\n", "Connection: close\r\n\r\n"]
+--- raw_request_middle_delay: 4
+--- timeout: 15
+--- error_code: 401
+--- error_log
+rejected due to sub in revocation list
+failed to reload revocation list
+
+=== test: a non-object file keeps the previous list
+--- post_setup_server_root
+main::prepare('array', '{"test1.identifier":{"locked_reason":"x"}}', '[]');
+--- http_config
+include $TEST_NGINX_CONF_DIR/authorized_server.conf;
+--- config
+include $TEST_NGINX_CONF_DIR/jwt.conf;
+location / {
+  auth_jwt "" token=$test1_jwt;
+  auth_jwt_key_file $TEST_NGINX_DATA_DIR/test1.jwks;
+  auth_jwt_revocation_list_sub /tmp/auth-jwt-reload-array.json reload=1s;
+}
+--- raw_request eval
+["GET / HTTP/1.1\r\nHost: localhost\r\n", "Connection: close\r\n\r\n"]
+--- raw_request_middle_delay: 4
+--- timeout: 15
+--- error_code: 401
+--- error_log
+rejected due to sub in revocation list
+failed to reload revocation list
+
+=== test: a removed file keeps the previous list
+--- post_setup_server_root
+main::prepare('gone', '{"test1.identifier":{"locked_reason":"x"}}', 'remove');
+--- http_config
+include $TEST_NGINX_CONF_DIR/authorized_server.conf;
+--- config
+include $TEST_NGINX_CONF_DIR/jwt.conf;
+location / {
+  auth_jwt "" token=$test1_jwt;
+  auth_jwt_key_file $TEST_NGINX_DATA_DIR/test1.jwks;
+  auth_jwt_revocation_list_sub /tmp/auth-jwt-reload-gone.json reload=1s;
+}
+--- raw_request eval
+["GET / HTTP/1.1\r\nHost: localhost\r\n", "Connection: close\r\n\r\n"]
+--- raw_request_middle_delay: 4
+--- timeout: 15
+--- error_code: 401
+--- error_log
+rejected due to sub in revocation list
+is not accessible, keeping previous list
+
+=== test: the same file with and without reload= is followed
+--- post_setup_server_root
+main::prepare('shared', '{"nobody":{}}', '{"test1.identifier":{"locked_reason":"x"}}');
+--- http_config
+include $TEST_NGINX_CONF_DIR/authorized_server.conf;
+auth_jwt_revocation_list_sub /tmp/auth-jwt-reload-shared.json;
+--- config
+include $TEST_NGINX_CONF_DIR/jwt.conf;
+location / {
+  auth_jwt "" token=$test1_jwt;
+  auth_jwt_key_file $TEST_NGINX_DATA_DIR/test1.jwks;
+  auth_jwt_revocation_list_sub /tmp/auth-jwt-reload-shared.json reload=1s;
+}
+--- raw_request eval
+["GET / HTTP/1.1\r\nHost: localhost\r\n", "Connection: close\r\n\r\n"]
+--- raw_request_middle_delay: 4
+--- timeout: 15
+--- error_code: 401
+--- error_log
+rejected due to sub in revocation list
+
+=== test: reload= is accepted by auth_jwt_revocation_list_kid
+--- http_config
+include $TEST_NGINX_CONF_DIR/authorized_server.conf;
+--- config
+location / {
+  auth_jwt_revocation_list_kid $TEST_NGINX_DATA_DIR/revocation_list_kid/revocation_list_kid.json reload=1s;
+}
+--- request
+    GET /
+--- error_code: 200
+
+=== test: reload= below one second is rejected
+--- http_config
+include $TEST_NGINX_CONF_DIR/authorized_server.conf;
+--- config
+location / {
+  auth_jwt_revocation_list_sub $TEST_NGINX_DATA_DIR/revocation_list_sub/revocation_list_sub.json reload=500ms;
+}
+--- must_die
+
+=== test: reload=0s is rejected
+--- http_config
+include $TEST_NGINX_CONF_DIR/authorized_server.conf;
+--- config
+location / {
+  auth_jwt_revocation_list_sub $TEST_NGINX_DATA_DIR/revocation_list_sub/revocation_list_sub.json reload=0s;
+}
+--- must_die
+
+=== test: reload= without a value is rejected
+--- http_config
+include $TEST_NGINX_CONF_DIR/authorized_server.conf;
+--- config
+location / {
+  auth_jwt_revocation_list_sub $TEST_NGINX_DATA_DIR/revocation_list_sub/revocation_list_sub.json reload=;
+}
+--- must_die
+
+=== test: an unknown second parameter is rejected
+--- http_config
+include $TEST_NGINX_CONF_DIR/authorized_server.conf;
+--- config
+location / {
+  auth_jwt_revocation_list_sub $TEST_NGINX_DATA_DIR/revocation_list_sub/revocation_list_sub.json interval=1s;
+}
+--- must_die
+
+=== test: a broken file at startup is still a configuration error with reload=
+--- http_config
+include $TEST_NGINX_CONF_DIR/authorized_server.conf;
+--- config
+location / {
+  auth_jwt_revocation_list_sub $TEST_NGINX_DATA_DIR/revocation_list_sub/invalid_json_revocation_list_sub.json reload=1s;
+}
+--- must_die
