@@ -5,6 +5,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.16.0] - 2026-12-14
+
 ### Added
 
 - Add the `auth_jwt_key_cache time [refresh_on_miss]` directive, compatible with NGINX Plus
