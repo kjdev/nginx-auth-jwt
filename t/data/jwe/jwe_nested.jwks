@@ -1,0 +1,30 @@
+{
+  "keys": [
+    {
+      "kty": "oct",
+      "use": "sig",
+      "kid": "sig1",
+      "k": "XdJLZAZ3MW325EOZfEQ8wYojuN-VGHGxxPq0JjRmwaM"
+    },
+    {
+      "kty": "RSA",
+      "use": "enc",
+      "kid": "rsa1",
+      "n": "uyMNTRK8HzjNGFt-lztypWX_HRR7ZYKZtxH_QDffY668SZlVCEOYLlLvPfcXn8v1Z-B2ThlCkxKkHP8WPN4G87xS4kLIEmEhb1R0RcJ7Zqu-7aaOb2eIIEoL_SsZhB0Q_yMHPn5mRPbfHMpwhyGrlCqEfsqCCKhUlcPCkPnuRKUbZgXo8VXIdxFMN1FGv0ovDsacEvUIjNUDGIgtVXNNXHrocGDkjrcdtXc36uN8YEZpXVWVBFpuiOt1tyysq_OAH00brJXqwdymRBXWV6AOeWZHzqHQPDFw1U3g0rlkcERwV6ukoHVKEi0KvzcVeXvGIFJBRkooCjSPHSkneuoz0Q",
+      "e": "AQAB",
+      "d": "BmXpEIIxeF0iy1BlgETXY0byH_ZmpE6AyZI4neN1zxysR1U8uQRGnF7YMHrVjfBqkDChGtkg6Oexlg7f8xjMOA0aRa4Zf7debfCp67CoiMFvzQRCyRWga9TcRWhHKQ3YBOvCVaVQrc7wSzWzVItsKFaud6nzeYRNJV8EtJw270B-vuiZgYuhnTDQz8y18fmSGuxDNGP5B6ZybP0tVzT5Z_5uPR_FmNVMZU9FLaLpvWwbl43Ju8MdbYWLUkNucf3h-93Ti0QSPp-1hkbGt9yL1K9kWTpF5oF3sXlQQIA6rhSZgE6B895F3fA5pUyZouX6BRZDU0poliD-Q8EyjruvoQ",
+      "p": "_GCDAP77Etkfpy9kpcgENYRUnvgXRChPwTisD26NtbyabiOHDSvF9GXCxD88AIQpJtLAJWaMXGLfqMwe5EDZlzp3DjChlfhElKd_HQmt3z7HmNL3eYI-qPbHqYlFSnSoXy0stTkGkOXTRbwQhqYZesLq30GZFQvOYE18SDtVal0",
+      "q": "vdLIP17qdTzH54gEWJq1Zi0FgttvsdnNdKqp9fI1uhgWm0Fsr8lJEim8PcrfYtalygGg8U4wV_94ZUaZA0krR17g75PqQb4FlMY324HS_afH7K8ys93lRrvAvoGIwqi-xW2FwroMf0L2RAnTRpmKZ_VnB_Z6jVWByWwvdtSJoAU",
+      "dp": "O4MOoUd_MRyeCDB2zVjzFSOVSL87zUisNeYFPMZXCEnnKJ2cFREDZvQwD1LR9VU01wDPaoJaCtcN4qHvjudz5-NTe7cgA1s94Mf2g4Rqyb_mFTV6Qd7io7k9r8681ifYJElkx38g-z4WqdUFGJtGWtpnxCmVzY6xJahf7DCBnck",
+      "dq": "Gqua5wx29LHthGJf-fMCubBprdEXCG4Jp_KynpPBaLwpsPaoRqqJUbv7btMqP8DY2mEQM9dAg5ypVdFtfkCxi_2QrRijOUlxj02qW3UKKAmC1YZoIU10AVQv6JRamr8KzsJsoMdzKg5Ge5jFzo2UHLcmGsBOx7zT13ET2iZSj-E",
+      "qi": "BNB0-KB_pBRrcIPDYSJUIQUma7rEHYN0cKo_x6-Nju3IchANOYgQml0c9-jkA7q0ZrkksgIBTq6fkHks6qLakjaAOsKgaDlZTe61t4qDerEPs9Dc-uiaPD3HgnKcFELh3GtFufB2c4OzwXK3auMU5gajaEUUwBKCU2HsY1fTOos"
+    },
+    {
+      "kty": "oct",
+      "use": "enc",
+      "kid": "dir1",
+      "alg": "dir",
+      "k": "qgGQviSZqg5DCoH3WbEmaQ6iBRIoOevTyYqR6HYxZGg"
+    }
+  ]
+}

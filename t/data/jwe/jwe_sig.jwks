@@ -1,0 +1,10 @@
+{
+  "keys": [
+    {
+      "kty": "oct",
+      "use": "sig",
+      "kid": "sig1",
+      "k": "XdJLZAZ3MW325EOZfEQ8wYojuN-VGHGxxPq0JjRmwaM"
+    }
+  ]
+}
