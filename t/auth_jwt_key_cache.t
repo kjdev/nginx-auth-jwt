@@ -937,3 +937,238 @@ location = /threads.jwks {
 ["GET /", "GET /"]
 --- error_code eval
 [200, 200]
+
+=== response without a needed kind of key: warm up
+--- http_config
+include $TEST_NGINX_CONF_DIR/authorized_server.conf;
+--- config
+include $TEST_NGINX_CONF_DIR/jwt.conf;
+location / {
+  set $t $test1_jwt;
+  if ($arg_k) { set $t $test2_jwt; }
+  auth_jwt "" token=$t;
+  auth_jwt_key_request /jwks_enc;
+  auth_jwt_key_cache 30s refresh_on_miss;
+  include $TEST_NGINX_CONF_DIR/authorized_proxy.conf;
+}
+location = /jwks_enc {
+  internal;
+  if ($http_x_mode = enc) { return 200 '{"keys":[{"kty":"oct","use":"enc","kid":"e1","alg":"dir","k":"qgGQviSZqg5DCoH3WbEmaQ6iBRIoOevTyYqR6HYxZGg"}]}'; }
+  rewrite ^ /test1.jwks last;
+}
+set $data_dir $TEST_NGINX_DATA_DIR;
+include $TEST_NGINX_CONF_DIR/key.conf;
+--- log_level: debug
+--- grep_error_log eval: qr/http subrequest "[^"]+"/
+--- request
+GET /
+--- wait: 1.2
+--- error_code: 200
+--- grep_error_log_out eval
+"http subrequest \"/jwks_enc?\"\n"
+
+=== response without a needed kind of key: rejected as a failed fetch
+--- http_config
+include $TEST_NGINX_CONF_DIR/authorized_server.conf;
+--- config
+include $TEST_NGINX_CONF_DIR/jwt.conf;
+location / {
+  set $t $test1_jwt;
+  if ($arg_k) { set $t $test2_jwt; }
+  auth_jwt "" token=$t;
+  auth_jwt_key_request /jwks_enc;
+  auth_jwt_key_cache 30s refresh_on_miss;
+  include $TEST_NGINX_CONF_DIR/authorized_proxy.conf;
+}
+location = /jwks_enc {
+  internal;
+  if ($http_x_mode = enc) { return 200 '{"keys":[{"kty":"oct","use":"enc","kid":"e1","alg":"dir","k":"qgGQviSZqg5DCoH3WbEmaQ6iBRIoOevTyYqR6HYxZGg"}]}'; }
+  rewrite ^ /test1.jwks last;
+}
+set $data_dir $TEST_NGINX_DATA_DIR;
+include $TEST_NGINX_CONF_DIR/key.conf;
+--- log_level: debug
+--- grep_error_log eval: qr/http subrequest "[^"]+"/
+--- request
+GET /?k=1
+--- more_headers
+X-Mode: enc
+--- error_code: 401
+--- grep_error_log_out eval
+"http subrequest \"/jwks_enc?\"\nhttp subrequest \"/jwks_enc?\"\n"
+
+=== response without a needed kind of key: cached keys still used
+--- http_config
+include $TEST_NGINX_CONF_DIR/authorized_server.conf;
+--- config
+include $TEST_NGINX_CONF_DIR/jwt.conf;
+location / {
+  set $t $test1_jwt;
+  if ($arg_k) { set $t $test2_jwt; }
+  auth_jwt "" token=$t;
+  auth_jwt_key_request /jwks_enc;
+  auth_jwt_key_cache 30s refresh_on_miss;
+  include $TEST_NGINX_CONF_DIR/authorized_proxy.conf;
+}
+location = /jwks_enc {
+  internal;
+  if ($http_x_mode = enc) { return 200 '{"keys":[{"kty":"oct","use":"enc","kid":"e1","alg":"dir","k":"qgGQviSZqg5DCoH3WbEmaQ6iBRIoOevTyYqR6HYxZGg"}]}'; }
+  rewrite ^ /test1.jwks last;
+}
+set $data_dir $TEST_NGINX_DATA_DIR;
+include $TEST_NGINX_CONF_DIR/key.conf;
+--- log_level: debug
+--- grep_error_log eval: qr/http subrequest "[^"]+"/
+--- request
+GET /
+--- error_code: 200
+--- grep_error_log_out eval
+"http subrequest \"/jwks_enc?\"\nhttp subrequest \"/jwks_enc?\"\n"
+
+=== nested refresh_on_miss: warm up
+--- http_config
+include $TEST_NGINX_CONF_DIR/authorized_server.conf;
+--- config
+location / {
+  set $t eyJhbGciOiJkaXIiLCJlbmMiOiJBMjU2R0NNIiwia2lkIjoiZGlyMSIsImN0eSI6IkpXVCJ9..XmeXOCB6xutbOa8a.mewcQYCD76fcAK6sMp4sUrLFgwzZAVNNAyJ-JNBqF-nkF3mLtJoJv3VnGZzRogFIfnfi8UslU1KYja7bU5gJnhXY7Urx-342WVfC6tJ_75u0P0RWhoNP3FUbzFeOTnNKqPkHdjUSnQ5sBQaTQMZOmYJYEMNZtpprytWwZGxTPFKyxaLLazBbPmPBfwbRjBJ-rAXSDf4.wVlyywHzjlDFE6aZbqZijw;
+  if ($arg_k) { set $t eyJhbGciOiJkaXIiLCJlbmMiOiJBMjU2R0NNIiwia2lkIjoiZGlyMSIsImN0eSI6IkpXVCJ9..Tk3Q6nHz-xBKFFCD.RNK_C53VLfSHmOvJOHDFs87Xy-Yw_sC9KmEgf741KmppLBpAGwQQDnkV4omfBFintPPJwWUY1_JgdJsTZSd4GDqUeSMRtFaaE_Du3FuFyZr8M1WVzovui9TEYH7YuBFEtrRtwJcsT6DqkbDbmdIqlu-Q7LVVHymJg6eDUH8k8yMWdJiE_Qdzw2OtMsHnom95rkhh1cB5SF16.CmHeX-C7V_5JkTa6G3kO_g; }
+  auth_jwt "" token=$t;
+  auth_jwt_type nested;
+  auth_jwt_key_request /nested.jwks;
+  auth_jwt_key_cache 30s refresh_on_miss;
+  include $TEST_NGINX_CONF_DIR/authorized_proxy.conf;
+}
+location = /nested.jwks {
+  internal;
+  alias $TEST_NGINX_DATA_DIR/jwe/jwe_nested.jwks;
+}
+--- log_level: debug
+--- grep_error_log eval: qr/http subrequest "[^"]+"/
+--- request
+GET /
+--- wait: 1.2
+--- error_code: 200
+--- grep_error_log_out eval
+"http subrequest \"/nested.jwks?\"\n"
+
+=== nested refresh_on_miss: unknown inner kid refetches
+--- http_config
+include $TEST_NGINX_CONF_DIR/authorized_server.conf;
+--- config
+location / {
+  set $t eyJhbGciOiJkaXIiLCJlbmMiOiJBMjU2R0NNIiwia2lkIjoiZGlyMSIsImN0eSI6IkpXVCJ9..XmeXOCB6xutbOa8a.mewcQYCD76fcAK6sMp4sUrLFgwzZAVNNAyJ-JNBqF-nkF3mLtJoJv3VnGZzRogFIfnfi8UslU1KYja7bU5gJnhXY7Urx-342WVfC6tJ_75u0P0RWhoNP3FUbzFeOTnNKqPkHdjUSnQ5sBQaTQMZOmYJYEMNZtpprytWwZGxTPFKyxaLLazBbPmPBfwbRjBJ-rAXSDf4.wVlyywHzjlDFE6aZbqZijw;
+  if ($arg_k) { set $t eyJhbGciOiJkaXIiLCJlbmMiOiJBMjU2R0NNIiwia2lkIjoiZGlyMSIsImN0eSI6IkpXVCJ9..Tk3Q6nHz-xBKFFCD.RNK_C53VLfSHmOvJOHDFs87Xy-Yw_sC9KmEgf741KmppLBpAGwQQDnkV4omfBFintPPJwWUY1_JgdJsTZSd4GDqUeSMRtFaaE_Du3FuFyZr8M1WVzovui9TEYH7YuBFEtrRtwJcsT6DqkbDbmdIqlu-Q7LVVHymJg6eDUH8k8yMWdJiE_Qdzw2OtMsHnom95rkhh1cB5SF16.CmHeX-C7V_5JkTa6G3kO_g; }
+  auth_jwt "" token=$t;
+  auth_jwt_type nested;
+  auth_jwt_key_request /nested.jwks;
+  auth_jwt_key_cache 30s refresh_on_miss;
+  include $TEST_NGINX_CONF_DIR/authorized_proxy.conf;
+}
+location = /nested.jwks {
+  internal;
+  alias $TEST_NGINX_DATA_DIR/jwe/jwe_nested.jwks;
+}
+--- log_level: debug
+--- grep_error_log eval: qr/http subrequest "[^"]+"/
+--- request
+GET /?k=1
+--- error_code: 401
+--- grep_error_log_out eval
+"http subrequest \"/nested.jwks?\"\nhttp subrequest \"/nested.jwks?\"\n"
+
+=== shared key request across types: warm up
+--- http_config
+include $TEST_NGINX_CONF_DIR/authorized_server.conf;
+--- config
+auth_jwt_key_request /jwks_types;
+auth_jwt_key_cache 30s refresh_on_miss;
+include $TEST_NGINX_CONF_DIR/jwt.conf;
+location /encrypted {
+  auth_jwt "";
+  auth_jwt_type encrypted;
+  include $TEST_NGINX_CONF_DIR/authorized_proxy.conf;
+}
+location /signed {
+  auth_jwt "" token=$test1_jwt;
+  include $TEST_NGINX_CONF_DIR/authorized_proxy.conf;
+}
+location = /jwks_types {
+  internal;
+  set $jwks jwe_nested.jwks;
+  if ($http_x_mode = sig) { set $jwks jwe_sig.jwks; }
+  alias $TEST_NGINX_DATA_DIR/jwe/$jwks;
+}
+--- log_level: debug
+--- grep_error_log eval: qr/http subrequest "[^"]+"/
+--- request
+GET /encrypted
+--- more_headers
+Authorization: Bearer eyJhbGciOiJSU0EtT0FFUCIsImVuYyI6IkEyNTZHQ00iLCJraWQiOiJyc2ExIn0.oV3hO3IwNIqEY8Sals8Lxm9DXQM2n1FhCpWvP7fr66CA_WHJrYHqH1koh2K2dZKqX3tjfT_BSftbuJhtticDrvhttWl3oE1qQVPIUwes4e-nkDWJx4_ekGj4IrnPOu-83Pj0Ai5asH7xM6wY2BGLMdTPHgVaAeChJj0J6ZDW26pTRgtfNFov48J7u8oZMuJwbUoIlmhT4GGenq1VKUIG0b3yqVKQHEmsejvCXzhrDxjX20typKpVzD9_-aVJ0xxDLA5Z1B_F9kXpM9K4x8S2JkJcIzZTvnW7f9YZIaEF-7PPJr4rogKnAgmj7RhYRRcXwvR-bVdAO4f0uDS7-YhPsw.Z34V4VEnA1gnCAPx.ZQNSqTo6e6KZaFzPfrPIh9ZSWuI6uJISSHXKijUhJ-o-7gJsjoBIvdXLu_4ebN_jKvtKCuW6HMYatpD0B4Lnpar960OmP5gE-ml9kWY0qJq_-qMQszTHzRZ3Etex-uc9uhARFVOyT1UBX1Biq75MtlNlaat1TDi6hPruzLdeooDS-4cYvcYJfEgG.vhVIaQvVGFsTBBoTkuQf7w
+--- wait: 1.2
+--- error_code: 200
+--- grep_error_log_out eval
+"http subrequest \"/jwks_types?\"\n"
+
+=== shared key request across types: response without decryption keys is a failed fetch
+--- http_config
+include $TEST_NGINX_CONF_DIR/authorized_server.conf;
+--- config
+auth_jwt_key_request /jwks_types;
+auth_jwt_key_cache 30s refresh_on_miss;
+include $TEST_NGINX_CONF_DIR/jwt.conf;
+location /encrypted {
+  auth_jwt "";
+  auth_jwt_type encrypted;
+  include $TEST_NGINX_CONF_DIR/authorized_proxy.conf;
+}
+location /signed {
+  auth_jwt "" token=$test1_jwt;
+  include $TEST_NGINX_CONF_DIR/authorized_proxy.conf;
+}
+location = /jwks_types {
+  internal;
+  set $jwks jwe_nested.jwks;
+  if ($http_x_mode = sig) { set $jwks jwe_sig.jwks; }
+  alias $TEST_NGINX_DATA_DIR/jwe/$jwks;
+}
+--- log_level: debug
+--- grep_error_log eval: qr/http subrequest "[^"]+"/
+--- request
+GET /signed
+--- more_headers
+X-Mode: sig
+--- error_code: 401
+--- grep_error_log_out eval
+"http subrequest \"/jwks_types?\"\nhttp subrequest \"/jwks_types?\"\n"
+
+=== shared key request across types: decryption keys are still cached
+--- http_config
+include $TEST_NGINX_CONF_DIR/authorized_server.conf;
+--- config
+auth_jwt_key_request /jwks_types;
+auth_jwt_key_cache 30s refresh_on_miss;
+include $TEST_NGINX_CONF_DIR/jwt.conf;
+location /encrypted {
+  auth_jwt "";
+  auth_jwt_type encrypted;
+  include $TEST_NGINX_CONF_DIR/authorized_proxy.conf;
+}
+location /signed {
+  auth_jwt "" token=$test1_jwt;
+  include $TEST_NGINX_CONF_DIR/authorized_proxy.conf;
+}
+location = /jwks_types {
+  internal;
+  set $jwks jwe_nested.jwks;
+  if ($http_x_mode = sig) { set $jwks jwe_sig.jwks; }
+  alias $TEST_NGINX_DATA_DIR/jwe/$jwks;
+}
+--- log_level: debug
+--- grep_error_log eval: qr/http subrequest "[^"]+"/
+--- request
+GET /encrypted
+--- more_headers
+Authorization: Bearer eyJhbGciOiJSU0EtT0FFUCIsImVuYyI6IkEyNTZHQ00iLCJraWQiOiJyc2ExIn0.oV3hO3IwNIqEY8Sals8Lxm9DXQM2n1FhCpWvP7fr66CA_WHJrYHqH1koh2K2dZKqX3tjfT_BSftbuJhtticDrvhttWl3oE1qQVPIUwes4e-nkDWJx4_ekGj4IrnPOu-83Pj0Ai5asH7xM6wY2BGLMdTPHgVaAeChJj0J6ZDW26pTRgtfNFov48J7u8oZMuJwbUoIlmhT4GGenq1VKUIG0b3yqVKQHEmsejvCXzhrDxjX20typKpVzD9_-aVJ0xxDLA5Z1B_F9kXpM9K4x8S2JkJcIzZTvnW7f9YZIaEF-7PPJr4rogKnAgmj7RhYRRcXwvR-bVdAO4f0uDS7-YhPsw.Z34V4VEnA1gnCAPx.ZQNSqTo6e6KZaFzPfrPIh9ZSWuI6uJISSHXKijUhJ-o-7gJsjoBIvdXLu_4ebN_jKvtKCuW6HMYatpD0B4Lnpar960OmP5gE-ml9kWY0qJq_-qMQszTHzRZ3Etex-uc9uhARFVOyT1UBX1Biq75MtlNlaat1TDi6hPruzLdeooDS-4cYvcYJfEgG.vhVIaQvVGFsTBBoTkuQf7w
+--- error_code: 200
+--- grep_error_log_out eval
+"http subrequest \"/jwks_types?\"\nhttp subrequest \"/jwks_types?\"\n"

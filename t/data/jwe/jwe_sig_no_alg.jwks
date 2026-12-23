@@ -1,0 +1,16 @@
+{
+  "keys": [
+    {
+      "kty": "oct",
+      "use": "sig",
+      "kid": "sig1",
+      "k": "XdJLZAZ3MW325EOZfEQ8wYojuN-VGHGxxPq0JjRmwaM"
+    },
+    {
+      "kty": "oct",
+      "use": "enc",
+      "kid": "noalg1",
+      "k": "uCv81RUqQpfqNOb0ldo6ZQWMYpvmtG84hwmXpSg5R_s"
+    }
+  ]
+}

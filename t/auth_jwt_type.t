@@ -317,7 +317,19 @@ location / {
 --- must_die
 --- error_log: failed to load jwks file
 
-=== encrypted: verification-only keys are rejected at config time
+=== encrypted: public-only key reports why it has no usable key
+--- http_config
+include $TEST_NGINX_CONF_DIR/authorized_server.conf;
+--- config
+location / {
+  auth_jwt "";
+  auth_jwt_type encrypted;
+  auth_jwt_key_file $TEST_NGINX_DATA_DIR/jwe/jwe_public.jwks;
+}
+--- must_die
+--- error_log: JWKS produced zero usable keys
+
+=== encrypted: verification-only keys reject the request
 --- http_config
 include $TEST_NGINX_CONF_DIR/authorized_server.conf;
 --- config
@@ -325,9 +337,15 @@ location / {
   auth_jwt "";
   auth_jwt_type encrypted;
   auth_jwt_key_file $TEST_NGINX_DATA_DIR/jwe/jwe_sig.jwks;
+  include $TEST_NGINX_CONF_DIR/authorized_proxy.conf;
 }
---- must_die
---- error_log: auth_jwt_type: no usable decryption key
+--- request
+GET /
+--- more_headers
+Authorization: Bearer eyJhbGciOiJkaXIiLCJlbmMiOiJBMjU2R0NNIiwia2lkIjoiZGlyMSJ9..QVUtMuICdvyijtJo.NfavxxmHTHqPO5IRyCKslPQqlTc7oZL5-BsIXv11cEImkLsCnQ.EFsQJ_9JGnIB-dSaG1nkAg
+--- error_code: 401
+--- log_level: info
+--- error_log: rejected due to without decryption key
 
 === encrypted: oct key without alg is reported
 --- http_config
@@ -664,16 +682,22 @@ location / {
 --- must_die
 --- error_log: invalid value "bogus"
 
-=== auth_jwt_type encrypted without key
+=== auth_jwt_type encrypted without key rejects the request
 --- http_config
 include $TEST_NGINX_CONF_DIR/authorized_server.conf;
 --- config
 location / {
   auth_jwt "";
   auth_jwt_type encrypted;
+  include $TEST_NGINX_CONF_DIR/authorized_proxy.conf;
 }
---- must_die
---- error_log: auth_jwt_type: no usable decryption key
+--- request
+GET /
+--- more_headers
+Authorization: Bearer eyJhbGciOiJkaXIiLCJlbmMiOiJBMjU2R0NNIiwia2lkIjoiZGlyMSJ9..QVUtMuICdvyijtJo.NfavxxmHTHqPO5IRyCKslPQqlTc7oZL5-BsIXv11cEImkLsCnQ.EFsQJ_9JGnIB-dSaG1nkAg
+--- error_code: 401
+--- log_level: info
+--- error_log: rejected due to without decryption key
 
 === redirect: bad signature is not accepted by an encrypted error_page location
 --- http_config
@@ -828,6 +852,556 @@ Authorization: Bearer a.b.c.d.e.f
 --- error_log: failed to parse jwt token
 --- no_error_log
 failed to decrypt jwe token
+
+=== encrypted: auth_jwt_type at server level with keys in location
+--- http_config
+include $TEST_NGINX_CONF_DIR/authorized_server.conf;
+--- config
+auth_jwt_type encrypted;
+location / {
+  auth_jwt "";
+  auth_jwt_key_file $TEST_NGINX_DATA_DIR/jwe/jwe.jwks;
+  include $TEST_NGINX_CONF_DIR/authorized_proxy.conf;
+}
+--- request
+GET /
+--- more_headers
+Authorization: Bearer eyJhbGciOiJkaXIiLCJlbmMiOiJBMjU2R0NNIiwia2lkIjoiZGlyMSJ9..QVUtMuICdvyijtJo.NfavxxmHTHqPO5IRyCKslPQqlTc7oZL5-BsIXv11cEImkLsCnQ.EFsQJ_9JGnIB-dSaG1nkAg
+--- response_headers
+X-Jwt-Claim-Sub: plain-user
+--- error_code: 200
+
+=== signed: claim and header variables replace CR and LF
+--- http_config
+include $TEST_NGINX_CONF_DIR/authorized_server.conf;
+auth_jwt_claim_set $my_sub sub;
+auth_jwt_header_set $my_h h;
+--- config
+location / {
+  auth_jwt "";
+  auth_jwt_type signed;
+  auth_jwt_key_file $TEST_NGINX_DATA_DIR/jwe/jwe_sig.jwks;
+  add_header X-Header $jwt_header_h;
+  add_header X-Claim-Set $my_sub;
+  add_header X-Header-Set $my_h;
+  include $TEST_NGINX_CONF_DIR/authorized_proxy.conf;
+}
+--- request
+GET /
+--- more_headers
+Authorization: Bearer eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCIsImtpZCI6InNpZzEiLCJoIjoiY1xyXG5kIn0.eyJzdWIiOiJhXHJcbmIiLCJleHAiOjQxMzM4NjIwMDB9.fqDzrQp3LreZFtIILN0igI19P8tVvkEUyVoJTyShR9I
+--- response_headers
+X-Jwt-Claim-Sub: a  b
+X-Header: c  d
+X-Claim-Set: a  b
+X-Header-Set: c  d
+--- error_code: 200
+
+=== encrypted: claim and header variables replace CR and LF
+--- http_config
+include $TEST_NGINX_CONF_DIR/authorized_server.conf;
+auth_jwt_claim_set $my_sub sub;
+auth_jwt_header_set $my_h h;
+--- config
+location / {
+  auth_jwt "";
+  auth_jwt_type encrypted;
+  auth_jwt_key_file $TEST_NGINX_DATA_DIR/jwe/jwe.jwks;
+  add_header X-Header $jwt_header_h;
+  add_header X-Claim-Set $my_sub;
+  add_header X-Header-Set $my_h;
+  include $TEST_NGINX_CONF_DIR/authorized_proxy.conf;
+}
+--- request
+GET /
+--- more_headers
+Authorization: Bearer eyJhbGciOiJkaXIiLCJlbmMiOiJBMjU2R0NNIiwia2lkIjoiZGlyMSIsImgiOiJjXHJcbmQifQ..2HjDIvONo5vB1Xed.nDSVPYQdVYYAsydxAgi0Xzb1_0UG7Jy5WciKE1eXUI53.5RYdn70D0fJzgM7ruvHVrw
+--- response_headers
+X-Jwt-Claim-Sub: a  b
+X-Header: c  d
+X-Claim-Set: a  b
+X-Header-Set: c  d
+--- error_code: 200
+
+=== encrypted: claim value is hidden in the requirement log
+--- http_config
+include $TEST_NGINX_CONF_DIR/authorized_server.conf;
+--- config
+location / {
+  auth_jwt "";
+  auth_jwt_type encrypted;
+  auth_jwt_key_file $TEST_NGINX_DATA_DIR/jwe/jwe.jwks;
+  auth_jwt_require_claim .sub eq other;
+  include $TEST_NGINX_CONF_DIR/authorized_proxy.conf;
+}
+--- request
+GET /
+--- more_headers
+Authorization: Bearer eyJhbGciOiJkaXIiLCJlbmMiOiJBMjU2R0NNIiwia2lkIjoiZGlyMSJ9..qPskVuxJej5BRARj.n4HkZVphtuj6rhMvW59UXpyYyzFoOSi1WW7KYrKtN3tI3aADgDeiTQDJOA.wx1f6RFvl3WdLo_B1a7V9Q
+--- error_code: 401
+--- log_level: info
+--- error_log: "(hidden)" is not "eq"
+--- no_error_log
+secret-sub-value
+
+=== encrypted: revoked sub is rejected and not logged
+--- http_config
+include $TEST_NGINX_CONF_DIR/authorized_server.conf;
+--- config
+location / {
+  auth_jwt "";
+  auth_jwt_type encrypted;
+  auth_jwt_key_file $TEST_NGINX_DATA_DIR/jwe/jwe.jwks;
+  auth_jwt_revocation_list_sub $TEST_NGINX_DATA_DIR/jwe/revocation_sub.json;
+  include $TEST_NGINX_CONF_DIR/authorized_proxy.conf;
+}
+--- request
+GET /
+--- more_headers
+Authorization: Bearer eyJhbGciOiJkaXIiLCJlbmMiOiJBMjU2R0NNIiwia2lkIjoiZGlyMSJ9..I_4H9ZfJwU8ajqBO.41Jm3Y6TkXzBnWsQst7BSg-2GjKZoOl0WNgG6a1jJbzYxCVEYumdOLNwRQ.pTs6woR6R1tW6Jwu4m6npw
+--- error_code: 401
+--- log_level: info
+--- error_log: sub="(hidden)"
+--- no_error_log
+secret-sub-value
+secret-reason
+
+=== nested: revoked sub is rejected and not logged
+--- http_config
+include $TEST_NGINX_CONF_DIR/authorized_server.conf;
+--- config
+location / {
+  auth_jwt "";
+  auth_jwt_type nested;
+  auth_jwt_key_file $TEST_NGINX_DATA_DIR/jwe/jwe_nested.jwks;
+  auth_jwt_revocation_list_sub $TEST_NGINX_DATA_DIR/jwe/revocation_sub.json;
+  include $TEST_NGINX_CONF_DIR/authorized_proxy.conf;
+}
+--- request
+GET /
+--- more_headers
+Authorization: Bearer eyJhbGciOiJkaXIiLCJlbmMiOiJBMjU2R0NNIiwia2lkIjoiZGlyMSIsImN0eSI6IkpXVCJ9..fte-Mxz3zAAmJtpr.w2-2a-U9jkmCCE7C6f58dFsJ704cFFVHc5uzvymAI4rHzrWUcvry5eeFokYVvGp-4kNT268WXVGsq1196wJpGITutOx2MGP4FZe0rI6k9OSeNICRtShNALO9xejyBLqhosi-Tz9Mv-qRq2PDy1LJGG7HNrmIZdRVwthBNvyaxDfkwIGUA4NtTFi4jVyZpsHdt3EUJObE1qiYQ5lycw.pamX5kCJUOPt5meBdHUOKg
+--- error_code: 401
+--- log_level: info
+--- error_log: sub="(hidden)"
+--- no_error_log
+secret-sub-value
+secret-reason
+
+=== encrypted: revoked kid is rejected
+--- http_config
+include $TEST_NGINX_CONF_DIR/authorized_server.conf;
+--- config
+location / {
+  auth_jwt "";
+  auth_jwt_type encrypted;
+  auth_jwt_key_file $TEST_NGINX_DATA_DIR/jwe/jwe.jwks;
+  auth_jwt_revocation_list_kid $TEST_NGINX_DATA_DIR/jwe/revocation_kid.json;
+  include $TEST_NGINX_CONF_DIR/authorized_proxy.conf;
+}
+--- request
+GET /
+--- more_headers
+Authorization: Bearer eyJhbGciOiJkaXIiLCJlbmMiOiJBMjU2R0NNIiwia2lkIjoiZGlyMSJ9..QVUtMuICdvyijtJo.NfavxxmHTHqPO5IRyCKslPQqlTc7oZL5-BsIXv11cEImkLsCnQ.EFsQJ_9JGnIB-dSaG1nkAg
+--- error_code: 401
+--- log_level: info
+--- error_log: rejected due to kid in revocation list
+
+=== encrypted: expired token does not log exp
+--- http_config
+include $TEST_NGINX_CONF_DIR/authorized_server.conf;
+--- config
+location / {
+  auth_jwt "";
+  auth_jwt_type encrypted;
+  auth_jwt_key_file $TEST_NGINX_DATA_DIR/jwe/jwe.jwks;
+  include $TEST_NGINX_CONF_DIR/authorized_proxy.conf;
+}
+--- request
+GET /
+--- more_headers
+Authorization: Bearer eyJhbGciOiJkaXIiLCJlbmMiOiJBMjU2R0NNIiwia2lkIjoiZGlyMSJ9..zAUNLLekagwTgmCs.o2iC-aJ_6nNP2zKE_3nFocDqKu0oPxJmzXGFug.mWGxP7xMJ7GA04eQgLr_xg
+--- error_code: 401
+--- log_level: info
+--- error_log: rejected due to token expired
+--- no_error_log
+exp=1000000000
+
+=== redirect: token of one location is verified again by another
+--- http_config
+include $TEST_NGINX_CONF_DIR/authorized_server.conf;
+--- config
+location /a {
+  auth_jwt "";
+  auth_jwt_key_file $TEST_NGINX_DATA_DIR/jwe/jwe_sig.jwks;
+  try_files /nonexistent /b;
+}
+location /b {
+  auth_jwt "";
+  auth_jwt_key_file $TEST_NGINX_DATA_DIR/jwe/jwe_other_sig.jwks;
+  include $TEST_NGINX_CONF_DIR/authorized_proxy.conf;
+}
+--- request
+GET /a
+--- more_headers
+Authorization: Bearer eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCIsImtpZCI6InNpZzEifQ.eyJzdWIiOiJwbGFpbi11c2VyIiwiZXhwIjo0MTMzODYyMDAwfQ.ZSsVSHerEt_J17jyvBo3NEVr0rrFGgdNSHu2jHCYx8s
+--- error_code: 401
+
+=== redirect: parse failure does not turn into decryption
+--- http_config
+include $TEST_NGINX_CONF_DIR/authorized_server.conf;
+--- config
+location /a {
+  auth_jwt "";
+  auth_jwt_key_file $TEST_NGINX_DATA_DIR/jwe/jwe_sig.jwks;
+  error_page 401 = /b;
+  include $TEST_NGINX_CONF_DIR/authorized_proxy.conf;
+}
+location /b {
+  auth_jwt "";
+  auth_jwt_key_file $TEST_NGINX_DATA_DIR/jwe/jwe.jwks;
+  include $TEST_NGINX_CONF_DIR/authorized_proxy.conf;
+}
+--- request
+GET /a
+--- more_headers
+Authorization: Bearer eyJhbGciOiJkaXIiLCJlbmMiOiJBMjU2R0NNIiwia2lkIjoiZGlyMSJ9..QVUtMuICdvyijtJo.NfavxxmHTHqPO5IRyCKslPQqlTc7oZL5-BsIXv11cEImkLsCnQ.EFsQJ_9JGnIB-dSaG1nkAg
+--- response_headers
+X-Jwt-Claim-Sub:
+--- error_code: 401
+--- no_error_log
+failed to decrypt
+
+=== encrypted: rejection reason of a decryption key is logged
+--- http_config
+include $TEST_NGINX_CONF_DIR/authorized_server.conf;
+--- config
+location / {
+  set $keyfile $TEST_NGINX_DATA_DIR/jwe/jwe_bad_rsa.jwks;
+  auth_jwt "";
+  auth_jwt_type encrypted;
+  auth_jwt_key_file $keyfile;
+  include $TEST_NGINX_CONF_DIR/authorized_proxy.conf;
+}
+--- request
+GET /
+--- more_headers
+Authorization: Bearer eyJhbGciOiJkaXIiLCJlbmMiOiJBMjU2R0NNIiwia2lkIjoiZGlyMSIsImN0eSI6IkpXVCJ9..BYJ_GCS6flHxRBJ7.mKlQE_kn5bWmTWpCGfC_aj-xMrOf--9PiXHhmq1jvyj-U2_DVYx2UWd3wr3zLq_El72H3Fsx_tZmnyBedPu6iABbj36R1ArCHJdWzk-DQIXmIFXITE43kFP4TEI1y3eqNdLatdUd6LYCLNL2rUh1PSBvXNVzsYBYx5hfow29pXhaGq4lXqo7f48toOmFH0YghTFegdo.Ux9w44YZBwApukAXZKgUFg
+--- error_code: 401
+--- log_level: info
+--- error_log: RSA jwk has no private exponent
+
+=== signed: request-time key file does not load decryption keys
+--- http_config
+include $TEST_NGINX_CONF_DIR/authorized_server.conf;
+--- config
+location / {
+  set $keyfile $TEST_NGINX_DATA_DIR/jwe/jwe_sig_no_alg.jwks;
+  auth_jwt "";
+  auth_jwt_type signed;
+  auth_jwt_key_file $keyfile;
+  include $TEST_NGINX_CONF_DIR/authorized_proxy.conf;
+}
+--- request
+GET /
+--- more_headers
+Authorization: Bearer eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCIsImtpZCI6InNpZzEifQ.eyJzdWIiOiJwbGFpbi11c2VyIiwiZXhwIjo0MTMzODYyMDAwfQ.ZSsVSHerEt_J17jyvBo3NEVr0rrFGgdNSHu2jHCYx8s
+--- response_headers
+X-Jwt-Claim-Sub: plain-user
+--- error_code: 200
+--- no_error_log
+without "alg"
+
+=== encrypted: key file with variables
+--- http_config
+include $TEST_NGINX_CONF_DIR/authorized_server.conf;
+--- config
+location / {
+  set $keyfile $TEST_NGINX_DATA_DIR/jwe/jwe.jwks;
+  auth_jwt "";
+  auth_jwt_type encrypted;
+  auth_jwt_key_file $keyfile;
+  include $TEST_NGINX_CONF_DIR/authorized_proxy.conf;
+}
+--- request
+GET /
+--- more_headers
+Authorization: Bearer eyJhbGciOiJkaXIiLCJlbmMiOiJBMjU2R0NNIiwia2lkIjoiZGlyMSJ9..QVUtMuICdvyijtJo.NfavxxmHTHqPO5IRyCKslPQqlTc7oZL5-BsIXv11cEImkLsCnQ.EFsQJ_9JGnIB-dSaG1nkAg
+--- response_headers
+X-Jwt-Claim-Sub: plain-user
+--- error_code: 200
+
+=== nested: verification and decryption keys in separate files
+--- http_config
+include $TEST_NGINX_CONF_DIR/authorized_server.conf;
+--- config
+location / {
+  auth_jwt "";
+  auth_jwt_type nested;
+  auth_jwt_key_file $TEST_NGINX_DATA_DIR/jwe/jwe_sig.jwks;
+  auth_jwt_key_file $TEST_NGINX_DATA_DIR/jwe/jwe.jwks;
+  include $TEST_NGINX_CONF_DIR/authorized_proxy.conf;
+}
+--- request
+GET /
+--- more_headers
+Authorization: Bearer eyJhbGciOiJkaXIiLCJlbmMiOiJBMjU2R0NNIiwia2lkIjoiZGlyMSIsImN0eSI6IkpXVCJ9..l9LJyVMcJSWh0yij.PInxFrWfRAdmpuPXuj8Qm5BRtDeAb9qe4YZ8hAhiK956NG2kLU3uz9siVbgpiNrtUtNMyC8GpsppXuapYLz4jomT9pk_LoKXWt3-VPzfrTqIvS0Gg8jDiM-7Ui04W158zwrANuWIhFEU4x6iXdgBngcuN3GCHONVaWZnCcP6ShxPRkSKbrHMnzKoiBGk7HveMZV7yCA.QlwFCVgnizdjPNtzco9b6A
+--- response_headers
+X-Jwt-Claim-Sub: plain-user
+--- error_code: 200
+
+=== encrypted: multiple decryption keysets
+--- http_config
+include $TEST_NGINX_CONF_DIR/authorized_server.conf;
+--- config
+location / {
+  auth_jwt "";
+  auth_jwt_type encrypted;
+  auth_jwt_key_file $TEST_NGINX_DATA_DIR/jwe/jwe_other_sig.jwks;
+  auth_jwt_key_file $TEST_NGINX_DATA_DIR/jwe/jwe_nested.jwks;
+  auth_jwt_key_file $TEST_NGINX_DATA_DIR/jwe/jwe.jwks;
+  include $TEST_NGINX_CONF_DIR/authorized_proxy.conf;
+}
+--- request
+GET /
+--- more_headers
+Authorization: Bearer eyJhbGciOiJkaXIiLCJlbmMiOiJBMjU2R0NNIiwia2lkIjoiZGlyMSJ9..QVUtMuICdvyijtJo.NfavxxmHTHqPO5IRyCKslPQqlTc7oZL5-BsIXv11cEImkLsCnQ.EFsQJ_9JGnIB-dSaG1nkAg
+--- response_headers
+X-Jwt-Claim-Sub: plain-user
+--- error_code: 200
+
+=== encrypted: key request
+--- http_config
+include $TEST_NGINX_CONF_DIR/authorized_server.conf;
+--- config
+location / {
+  auth_jwt "";
+  auth_jwt_type encrypted;
+  auth_jwt_key_request /jwe.jwks;
+  include $TEST_NGINX_CONF_DIR/authorized_proxy.conf;
+}
+location = /jwe.jwks {
+  internal;
+  alias $TEST_NGINX_DATA_DIR/jwe/jwe.jwks;
+}
+--- request
+GET /
+--- more_headers
+Authorization: Bearer eyJhbGciOiJkaXIiLCJlbmMiOiJBMjU2R0NNIiwia2lkIjoiZGlyMSJ9..QVUtMuICdvyijtJo.NfavxxmHTHqPO5IRyCKslPQqlTc7oZL5-BsIXv11cEImkLsCnQ.EFsQJ_9JGnIB-dSaG1nkAg
+--- response_headers
+X-Jwt-Claim-Sub: plain-user
+--- error_code: 200
+
+=== encrypted: cached key request
+--- http_config
+include $TEST_NGINX_CONF_DIR/authorized_server.conf;
+--- config
+location / {
+  auth_jwt "";
+  auth_jwt_type encrypted;
+  auth_jwt_key_request /jwe.jwks;
+  auth_jwt_key_cache 10s;
+  include $TEST_NGINX_CONF_DIR/authorized_proxy.conf;
+}
+location = /jwe.jwks {
+  internal;
+  alias $TEST_NGINX_DATA_DIR/jwe/jwe.jwks;
+}
+--- request
+GET /
+--- more_headers
+Authorization: Bearer eyJhbGciOiJkaXIiLCJlbmMiOiJBMjU2R0NNIiwia2lkIjoiZGlyMSJ9..QVUtMuICdvyijtJo.NfavxxmHTHqPO5IRyCKslPQqlTc7oZL5-BsIXv11cEImkLsCnQ.EFsQJ_9JGnIB-dSaG1nkAg
+--- response_headers
+X-Jwt-Claim-Sub: plain-user
+--- error_code: 200
+
+=== encrypted: key request with a variable uri
+--- http_config
+include $TEST_NGINX_CONF_DIR/authorized_server.conf;
+--- config
+location / {
+  auth_jwt "";
+  auth_jwt_type encrypted;
+  auth_jwt_key_request $jwks;
+  set $jwks /jwe.jwks;
+  include $TEST_NGINX_CONF_DIR/authorized_proxy.conf;
+}
+location = /jwe.jwks {
+  internal;
+  alias $TEST_NGINX_DATA_DIR/jwe/jwe.jwks;
+}
+--- request
+GET /
+--- more_headers
+Authorization: Bearer eyJhbGciOiJkaXIiLCJlbmMiOiJBMjU2R0NNIiwia2lkIjoiZGlyMSJ9..QVUtMuICdvyijtJo.NfavxxmHTHqPO5IRyCKslPQqlTc7oZL5-BsIXv11cEImkLsCnQ.EFsQJ_9JGnIB-dSaG1nkAg
+--- response_headers
+X-Jwt-Claim-Sub: plain-user
+--- error_code: 200
+
+=== signed: a public encryption key is not reported as a rejected decryption key
+--- http_config
+include $TEST_NGINX_CONF_DIR/authorized_server.conf;
+--- config
+include $TEST_NGINX_CONF_DIR/jwt.conf;
+location / {
+  auth_jwt "" token=$test1_jwt;
+  auth_jwt_key_request /jwks;
+  auth_jwt_key_cache 10s;
+  include $TEST_NGINX_CONF_DIR/authorized_proxy.conf;
+}
+location = /jwks {
+  internal;
+  alias $TEST_NGINX_DATA_DIR/jwe/jwe_sig_public_enc.jwks;
+}
+--- request
+GET /
+--- log_level: info
+--- no_error_log
+JWKS produced zero usable keys
+--- error_code: 200
+
+=== encrypted: cached key request does not report a missing verification key
+--- http_config
+include $TEST_NGINX_CONF_DIR/authorized_server.conf;
+--- config
+location / {
+  auth_jwt "";
+  auth_jwt_type encrypted;
+  auth_jwt_key_request /jwe.jwks;
+  auth_jwt_key_cache 10s;
+  include $TEST_NGINX_CONF_DIR/authorized_proxy.conf;
+}
+location = /jwe.jwks {
+  internal;
+  alias $TEST_NGINX_DATA_DIR/jwe/jwe.jwks;
+}
+--- request
+GET /
+--- more_headers
+Authorization: Bearer eyJhbGciOiJkaXIiLCJlbmMiOiJBMjU2R0NNIiwia2lkIjoiZGlyMSJ9..QVUtMuICdvyijtJo.NfavxxmHTHqPO5IRyCKslPQqlTc7oZL5-BsIXv11cEImkLsCnQ.EFsQJ_9JGnIB-dSaG1nkAg
+--- response_headers
+X-Jwt-Claim-Sub: plain-user
+--- error_code: 200
+--- log_level: info
+--- no_error_log
+JWKS produced zero usable keys
+
+=== encrypted: loading a decryption-only key file does not report a missing verification key
+--- http_config
+include $TEST_NGINX_CONF_DIR/authorized_server.conf;
+--- config
+location / {
+  auth_jwt "";
+  auth_jwt_type encrypted;
+  auth_jwt_key_file $TEST_NGINX_DATA_DIR/jwe/jwe.jwks;
+  include $TEST_NGINX_CONF_DIR/authorized_proxy.conf;
+}
+--- request
+GET /
+--- more_headers
+Authorization: Bearer eyJhbGciOiJkaXIiLCJlbmMiOiJBMjU2R0NNIiwia2lkIjoiZGlyMSJ9..8oT9UxybKWn2lWoL.RTeC4F6YxoVPVFwRdJa8EF7RfIFSMD33ljFyXK_6jrb4HVSgNMHcogwZ5MaZkRR6nF0M8XNd2VB9eIDgL3u6tLLlUJSQJEEHesL-WHZf-iJfw7ZA0AsHcJwr9AgJAVe8HNmT2ejAy5qb5YbvzLVr4lfirT4ft4cGoZ5dWomHRx8.aXZFmc9ebVkejav1Z6bubg
+--- response_headers
+X-Jwt-Claim-Iss: https://jwe.issuer.example.com
+X-Jwt-Claim-Sub: dir
+X-Jwt-Claim-Aud: jwe.audience.example.com
+X-Jwt-Claim-Email: dir@example.com
+--- error_code: 200
+--- no_error_log
+JWKS produced zero usable keys
+
+=== encrypted: keys without "use" but with a JWE "alg" do not report a missing verification key
+--- http_config
+include $TEST_NGINX_CONF_DIR/authorized_server.conf;
+--- config
+location / {
+  auth_jwt "";
+  auth_jwt_type encrypted;
+  auth_jwt_key_file $TEST_NGINX_DATA_DIR/jwe/jwe_alg_no_use.jwks;
+  include $TEST_NGINX_CONF_DIR/authorized_proxy.conf;
+}
+--- request
+GET /
+--- more_headers
+Authorization: Bearer eyJhbGciOiJkaXIiLCJlbmMiOiJBMjU2R0NNIiwia2lkIjoiZGlyMSJ9..QVUtMuICdvyijtJo.NfavxxmHTHqPO5IRyCKslPQqlTc7oZL5-BsIXv11cEImkLsCnQ.EFsQJ_9JGnIB-dSaG1nkAg
+--- response_headers
+X-Jwt-Claim-Sub: plain-user
+--- error_code: 200
+--- no_error_log
+JWKS produced zero usable keys
+
+=== encrypted: keys limited by "key_ops" do not report a missing verification key
+--- http_config
+include $TEST_NGINX_CONF_DIR/authorized_server.conf;
+--- config
+location / {
+  auth_jwt "";
+  auth_jwt_type encrypted;
+  auth_jwt_key_file $TEST_NGINX_DATA_DIR/jwe/jwe_key_ops_no_use.jwks;
+  include $TEST_NGINX_CONF_DIR/authorized_proxy.conf;
+}
+--- request
+GET /
+--- more_headers
+Authorization: Bearer eyJhbGciOiJkaXIiLCJlbmMiOiJBMjU2R0NNIiwia2lkIjoiZGlyMSJ9..QVUtMuICdvyijtJo.NfavxxmHTHqPO5IRyCKslPQqlTc7oZL5-BsIXv11cEImkLsCnQ.EFsQJ_9JGnIB-dSaG1nkAg
+--- response_headers
+X-Jwt-Claim-Sub: plain-user
+--- error_code: 200
+--- no_error_log
+JWKS produced zero usable keys
+
+=== signed: a private key with a signature "alg" is not reported as a rejected decryption key
+--- http_config
+include $TEST_NGINX_CONF_DIR/authorized_server.conf;
+--- config
+include $TEST_NGINX_CONF_DIR/jwt.conf;
+location / {
+  auth_jwt "" token=$test1_jwt;
+  auth_jwt_key_file $TEST_NGINX_DATA_DIR/jwe/jwe_sig_private_alg.jwks;
+  include $TEST_NGINX_CONF_DIR/authorized_proxy.conf;
+}
+--- request
+GET /
+--- no_error_log
+JWKS produced zero usable keys
+--- error_code: 200
+
+=== signed: a key request without verification keys is reported
+--- http_config
+include $TEST_NGINX_CONF_DIR/authorized_server.conf;
+--- config
+include $TEST_NGINX_CONF_DIR/jwt.conf;
+location / {
+  auth_jwt "" token=$test1_jwt;
+  auth_jwt_key_request /jwks;
+  include $TEST_NGINX_CONF_DIR/authorized_proxy.conf;
+}
+location = /jwks {
+  internal;
+  alias $TEST_NGINX_DATA_DIR/jwe/jwe.jwks;
+}
+--- request
+GET /
+--- error_log
+JWKS produced zero usable keys
+--- error_code: 401
+
+=== encrypted: keyval keys cannot decrypt
+--- http_config
+include $TEST_NGINX_CONF_DIR/authorized_server.conf;
+--- config
+location / {
+  auth_jwt "";
+  auth_jwt_type encrypted;
+  auth_jwt_key_file $TEST_NGINX_DATA_DIR/keys.json keyval;
+  include $TEST_NGINX_CONF_DIR/authorized_proxy.conf;
+}
+--- request
+GET /
+--- more_headers
+Authorization: Bearer eyJhbGciOiJkaXIiLCJlbmMiOiJBMjU2R0NNIiwia2lkIjoiZGlyMSJ9..QVUtMuICdvyijtJo.NfavxxmHTHqPO5IRyCKslPQqlTc7oZL5-BsIXv11cEImkLsCnQ.EFsQJ_9JGnIB-dSaG1nkAg
+--- error_code: 401
+--- log_level: info
+--- error_log: rejected due to without decryption key
 
 === nested: alg header requirement does not accept an unsigned inner token
 --- http_config
