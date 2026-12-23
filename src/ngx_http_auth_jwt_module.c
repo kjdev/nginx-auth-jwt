@@ -265,6 +265,9 @@ typedef char *(*auth_jwt_get_json)(ngx_auth_jwt_t *jwt, const char *key,
 #define NGX_HTTP_AUTH_JWT_TYPE_ENCRYPTED  1
 #define NGX_HTTP_AUTH_JWT_TYPE_NESTED     2
 
+#define NGX_HTTP_AUTH_JWT_KEY_SIG         0x01
+#define NGX_HTTP_AUTH_JWT_KEY_ENC         0x02
+
 static ngx_conf_enum_t ngx_http_auth_jwt_types[] = {
     { ngx_string("signed"), NGX_HTTP_AUTH_JWT_TYPE_SIGNED },
     { ngx_string("encrypted"), NGX_HTTP_AUTH_JWT_TYPE_ENCRYPTED },
@@ -563,43 +566,228 @@ ngx_http_auth_jwt_key_warn_no_alg(ngx_pool_t *pool, const ngx_str_t *buf)
     nxe_json_free(json);
 }
 
+static ngx_uint_t
+ngx_http_auth_jwt_key_need(ngx_int_t type)
+{
+    switch (type) {
+    case NGX_HTTP_AUTH_JWT_TYPE_SIGNED:
+        return NGX_HTTP_AUTH_JWT_KEY_SIG;
+    case NGX_HTTP_AUTH_JWT_TYPE_ENCRYPTED:
+        return NGX_HTTP_AUTH_JWT_KEY_ENC;
+    default:
+        return NGX_HTTP_AUTH_JWT_KEY_SIG | NGX_HTTP_AUTH_JWT_KEY_ENC;
+    }
+}
+
+/* no JWS algorithm name starts with "A" */
+static ngx_flag_t
+ngx_http_auth_jwt_key_is_jwe_alg(const ngx_str_t *alg)
+{
+    return (alg->len > 0 && alg->data[0] == 'A')
+           || (alg->len >= 8 && ngx_strncmp(alg->data, "RSA-OAEP", 8) == 0)
+           || (alg->len == 3 && ngx_strncmp(alg->data, "dir", 3) == 0);
+}
+
+/* a JWE algorithm that no key is loaded for, in either direction */
+static ngx_flag_t
+ngx_http_auth_jwt_key_is_unsupported_alg(const ngx_str_t *alg)
+{
+    return (alg->len == 6 && ngx_strncmp(alg->data, "RSA1_5", 6) == 0)
+           || (alg->len >= 7 && ngx_strncmp(alg->data, "ECDH-ES", 7) == 0)
+           || (alg->len >= 5 && ngx_strncmp(alg->data, "PBES2", 5) == 0);
+}
+
+/* whether a JWK without "use" cannot be meant for signature verification */
+static ngx_flag_t
+ngx_http_auth_jwt_key_is_limited_to_enc(nxe_json_t *jwk)
+{
+    size_t i, n;
+    ngx_str_t alg, op;
+    nxe_json_t *ops;
+
+    if (nxe_json_string(nxe_json_object_get(jwk, "alg"), &alg) == NGX_OK
+        && (ngx_http_auth_jwt_key_is_jwe_alg(&alg)
+            || ngx_http_auth_jwt_key_is_unsupported_alg(&alg)))
+    {
+        return 1;
+    }
+
+    ops = nxe_json_object_get(jwk, "key_ops");
+    if (ops == NULL) {
+        return 0;
+    }
+
+    n = nxe_json_array_size(ops);
+    for (i = 0; i < n; i++) {
+        if (nxe_json_string(nxe_json_array_get(ops, i), &op) == NGX_OK
+            && op.len == 6 && ngx_strncmp(op.data, "verify", 6) == 0)
+        {
+            return 0;
+        }
+    }
+
+    return 1;
+}
+
 /*
- * Parse one key document into the verification keyset and, for JWKS, the
- * decryption keyset.  The file order of auth_jwt_type and the key
- * directives is free, so both are built and the type picks one later.
- * Returns 0 when at least one of them is usable.
+ * Whether the JWKS holds secret material that is meant for decryption: its
+ * rejection reasons are worth logging, unlike those of a verification-only
+ * document.
+ */
+static ngx_flag_t
+ngx_http_auth_jwt_key_wants_enc(const ngx_str_t *buf)
+{
+    size_t i, n;
+    ngx_str_t doc, use, alg;
+    nxe_json_t *json, *keys, *jwk;
+    ngx_flag_t found = 0;
+
+    doc = *buf;
+
+    json = nxe_json_parse(&doc, NULL);
+    if (json == NULL) {
+        return 0;
+    }
+
+    keys = nxe_json_object_get(json, "keys");
+    n = nxe_json_array_size(keys);
+
+    for (i = 0; i < n && !found; i++) {
+        jwk = nxe_json_array_get(keys, i);
+
+        if (nxe_json_string(nxe_json_object_get(jwk, "use"), &use) == NGX_OK) {
+            if (use.len != 3 || ngx_strncmp(use.data, "enc", 3) != 0) {
+                continue;
+            }
+
+            /* a public key published for encryption cannot decrypt */
+            found = nxe_json_object_get(jwk, "d") != NULL
+                    || nxe_json_object_get(jwk, "k") != NULL;
+        } else {
+            if (nxe_json_string(nxe_json_object_get(jwk, "alg"), &alg)
+                == NGX_OK
+                && !ngx_http_auth_jwt_key_is_jwe_alg(&alg))
+            {
+                continue;
+            }
+
+            /* a private key without "use" */
+            found = nxe_json_object_get(jwk, "d") != NULL;
+        }
+    }
+
+    nxe_json_free(json);
+
+    return found;
+}
+
+/*
+ * Whether every key of the JWKS is limited to decryption by "use", "alg" or
+ * "key_ops".  Such a document is not expected to yield any verification key.
+ */
+static ngx_flag_t
+ngx_http_auth_jwt_key_is_enc_only(const ngx_str_t *buf)
+{
+    size_t i, n;
+    ngx_str_t doc, use;
+    nxe_json_t *json, *keys, *jwk;
+    ngx_flag_t enc_only;
+
+    doc = *buf;
+
+    json = nxe_json_parse(&doc, NULL);
+    if (json == NULL) {
+        return 0;
+    }
+
+    keys = nxe_json_object_get(json, "keys");
+    n = nxe_json_array_size(keys);
+    enc_only = n > 0;
+
+    for (i = 0; i < n && enc_only; i++) {
+        jwk = nxe_json_array_get(keys, i);
+
+        if (jwk == NULL || nxe_json_type(jwk) != NXE_JSON_OBJECT) {
+            enc_only = 0;
+        } else if (nxe_json_object_get(jwk, "use") == NULL) {
+            enc_only = ngx_http_auth_jwt_key_is_limited_to_enc(jwk);
+        } else {
+            enc_only = nxe_json_string(nxe_json_object_get(jwk, "use"), &use)
+                       == NGX_OK
+                       && use.len == 3
+                       && ngx_strncmp(use.data, "enc", 3) == 0;
+        }
+    }
+
+    nxe_json_free(json);
+
+    return enc_only;
+}
+
+/*
+ * Run a JWKS parser, keeping the rejection reasons of an expected failure out
+ * of the error log unless debugging.
+ */
+static nxe_jwx_jwks_t *
+ngx_http_auth_jwt_key_parse_jwks(
+    nxe_jwx_jwks_t *(*parse)(const ngx_str_t *, ngx_pool_t *),
+    const ngx_str_t *buf, ngx_pool_t *pool, const ngx_flag_t expected)
+{
+    ngx_log_t quiet, *orig = pool->log;
+    nxe_jwx_jwks_t *jwks;
+
+    if (expected && orig != NULL) {
+        quiet = *orig;
+        if (quiet.log_level < NGX_LOG_DEBUG) {
+            quiet.log_level = 0;
+        }
+        pool->log = &quiet;
+    }
+
+    jwks = parse(buf, pool);
+    pool->log = orig;
+
+    return jwks;
+}
+
+/*
+ * Parse one key document into the keysets selected by `need`: the
+ * verification keyset and, for JWKS, the decryption keyset.  While loading
+ * the configuration both are needed because the order of auth_jwt_type and
+ * the key directives is free.  Returns 0 when at least one of them is usable.
  */
 static int
 ngx_http_auth_jwt_key_parse(ngx_pool_t *pool, const ngx_str_t *buf,
-    const int is_jwks, nxe_jwx_jwks_t **sig, nxe_jwx_jwks_t **enc)
+    const int is_jwks, const ngx_uint_t need, nxe_jwx_jwks_t **sig,
+    nxe_jwx_jwks_t **enc)
 {
     *sig = NULL;
     *enc = NULL;
 
     if (!is_jwks) {
-        *sig = nxe_jwx_jwks_parse_keyval(buf, pool);
+        if (need & NGX_HTTP_AUTH_JWT_KEY_SIG) {
+            *sig = nxe_jwx_jwks_parse_keyval(buf, pool);
+        }
         return *sig == NULL;
     }
 
-    *sig = nxe_jwx_jwks_parse(buf, pool);
+    if (need & NGX_HTTP_AUTH_JWT_KEY_ENC) {
+        /* a verification-only document has nothing to decrypt with */
+        *enc = ngx_http_auth_jwt_key_parse_jwks(
+            nxe_jwx_jwks_parse_enc, buf, pool,
+            (need & NGX_HTTP_AUTH_JWT_KEY_SIG)
+            && !ngx_http_auth_jwt_key_wants_enc(buf));
 
-    {
-        ngx_log_t quiet, *orig = pool->log;
-
-        /* a verification-only document has nothing to decrypt with: keep
-         * that expected outcome out of the error log unless debugging */
-        if (orig != NULL) {
-            quiet = *orig;
-            if (quiet.log_level < NGX_LOG_DEBUG) {
-                quiet.log_level = 0;
-            }
-            pool->log = &quiet;
-        }
-        *enc = nxe_jwx_jwks_parse_enc(buf, pool);
-        pool->log = orig;
+        ngx_http_auth_jwt_key_warn_no_alg(pool, buf);
     }
 
-    ngx_http_auth_jwt_key_warn_no_alg(pool, buf);
+    if (need & NGX_HTTP_AUTH_JWT_KEY_SIG) {
+        /* a decryption-only document has nothing to verify with.  Without
+         * a usable decryption key, this parser is left to report the reason */
+        *sig = ngx_http_auth_jwt_key_parse_jwks(
+            nxe_jwx_jwks_parse, buf, pool,
+            *enc != NULL && ngx_http_auth_jwt_key_is_enc_only(buf));
+    }
 
     return *sig == NULL && *enc == NULL;
 }
@@ -607,7 +795,7 @@ ngx_http_auth_jwt_key_parse(ngx_pool_t *pool, const ngx_str_t *buf,
 static int
 ngx_http_auth_jwt_key_import_file(ngx_pool_t *pool,
     ngx_http_auth_jwt_keystore_t **keystore,
-    const char *path, const int is_jwks)
+    const char *path, const int is_jwks, const ngx_uint_t need)
 {
     ngx_str_t contents;
     ngx_file_info_t fi;
@@ -651,7 +839,7 @@ ngx_http_auth_jwt_key_import_file(ngx_pool_t *pool,
         return 1;
     }
 
-    if (ngx_http_auth_jwt_key_parse(pool, &contents, is_jwks, &jwks,
+    if (ngx_http_auth_jwt_key_parse(pool, &contents, is_jwks, need, &jwks,
                                     &enc) != 0)
     {
         return 1;
@@ -1018,7 +1206,7 @@ static int
 ngx_http_auth_jwt_key_import_string(ngx_pool_t *pool,
     ngx_http_auth_jwt_keystore_t **keystore,
     const char *input, const size_t len,
-    const int is_jwks)
+    const int is_jwks, const ngx_uint_t need)
 {
     ngx_str_t buf;
     nxe_jwx_jwks_t *jwks, *enc;
@@ -1030,7 +1218,9 @@ ngx_http_auth_jwt_key_import_string(ngx_pool_t *pool,
     buf.data = (u_char *) input;
     buf.len = (len > 0) ? len : ngx_strlen(input);
 
-    if (ngx_http_auth_jwt_key_parse(pool, &buf, is_jwks, &jwks, &enc) != 0) {
+    if (ngx_http_auth_jwt_key_parse(pool, &buf, is_jwks, need, &jwks,
+                                    &enc) != 0)
+    {
         return 1;
     }
 
@@ -1514,7 +1704,9 @@ ngx_http_auth_jwt_conf_set_key_file(ngx_conf_t *cf,
     }
 
     if (ngx_http_auth_jwt_key_import_file(cf->pool, &lcf->key.vars, file,
-                                          jwks) != 0)
+                                          jwks,
+                                          NGX_HTTP_AUTH_JWT_KEY_SIG
+                                          | NGX_HTTP_AUTH_JWT_KEY_ENC) != 0)
     {
         ngx_conf_log_error(NGX_LOG_EMERG, cf, 0,
                            "\"%V\" directive failed to load %s file: \"%s\"",
@@ -2681,6 +2873,8 @@ ngx_http_auth_jwt_key_cache_store(ngx_http_auth_jwt_key_request_t *kr,
     ngx_pool_t *pool;
     ngx_str_t buf;
     nxe_jwx_jwks_t *jwks, *enc;
+    ngx_uint_t need;
+    ngx_flag_t usable;
 
     pool = ngx_create_pool(NGX_DEFAULT_POOL_SIZE, ngx_cycle->log);
     if (pool == NULL) {
@@ -2693,7 +2887,11 @@ ngx_http_auth_jwt_key_cache_store(ngx_http_auth_jwt_key_request_t *kr,
     /* parse diagnostics go to the request log; the pool log is restored
      * because the pool outlives the connection */
     pool->log = log;
-    (void) ngx_http_auth_jwt_key_parse(pool, &buf, kr->jwks, &jwks, &enc);
+    /* the slot is shared by locations of every type, so keep both keysets */
+    (void) ngx_http_auth_jwt_key_parse(pool, &buf, kr->jwks,
+                                       NGX_HTTP_AUTH_JWT_KEY_SIG
+                                       | NGX_HTTP_AUTH_JWT_KEY_ENC,
+                                       &jwks, &enc);
     pool->log = ngx_cycle->log;
 
     /* an empty set would replace working keys and reject every token until
@@ -2705,7 +2903,23 @@ ngx_http_auth_jwt_key_cache_store(ngx_http_auth_jwt_key_request_t *kr,
         enc = NULL;
     }
 
-    gen = (jwks || enc)
+    need = ngx_http_auth_jwt_key_need(kr->ctx->conf->type);
+
+    /* a response without a needed kind of key is a failed fetch, and so is
+     * one lacking a kind the unexpired cache holds, even if this location
+     * does not use it: locations of other types share the slot.  Expired keys
+     * are not worth keeping */
+    usable = ((need & NGX_HTTP_AUTH_JWT_KEY_SIG) && jwks != NULL)
+             || ((need & NGX_HTTP_AUTH_JWT_KEY_ENC) && enc != NULL);
+
+    if (ngx_http_auth_jwt_key_cache_fresh(cache, kr->ttl)
+        && ((cache->gen->jwks != NULL && jwks == NULL)
+            || (cache->gen->enc != NULL && enc == NULL)))
+    {
+        usable = 0;
+    }
+
+    gen = usable
           ? ngx_pcalloc(pool, sizeof(ngx_http_auth_jwt_key_gen_t)) : NULL;
     if (gen == NULL) {
         ngx_destroy_pool(pool);
@@ -2838,7 +3052,10 @@ ngx_http_auth_jwt_key_request_handler(ngx_http_request_t *r,
             || ngx_http_auth_jwt_key_import_string(r->pool,
                                                    &key_request->ctx->keys,
                                                    (char *) b->pos, len,
-                                                   key_request->jwks) != 0)
+                                                   key_request->jwks,
+                                                   ngx_http_auth_jwt_key_need(
+                                                       key_request->ctx->conf
+                                                       ->type)) != 0)
         {
             ngx_log_error(NGX_LOG_ERR, r->connection->log, 0,
                           "auth_jwt: failed to load %s: \"%V\"",
@@ -2927,7 +3144,9 @@ ngx_http_auth_jwt_load_keys(ngx_http_request_t *r,
             }
 
             if (ngx_http_auth_jwt_key_import_file(r->pool, &ctx->keys, file,
-                                                  key_file[i].jwks) != 0)
+                                                  key_file[i].jwks,
+                                                  ngx_http_auth_jwt_key_need(
+                                                      cf->type)) != 0)
             {
                 ngx_log_error(NGX_LOG_ERR, r->connection->log, 0,
                               "auth_jwt: failed to load %s file: \"%s\"",
