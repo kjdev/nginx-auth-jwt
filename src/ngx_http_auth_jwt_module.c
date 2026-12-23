@@ -200,7 +200,7 @@ typedef struct {
     ngx_http_auth_jwt_keystore_t *keys;
     /* encrypted: plaintext, nested: inner JWS */
     ngx_str_t                     payload;
-    ngx_int_t                     type;     /* auth_jwt_type it was created under */
+    ngx_http_auth_jwt_loc_conf_t *conf;     /* location it was created under */
     ngx_int_t                     status;
     ngx_flag_t                    reject_request;
     ngx_flag_t                    refreshed;
@@ -3758,9 +3758,9 @@ ngx_http_auth_jwt_handler(ngx_http_request_t *r, ngx_int_t phase)
 
     ctx = ngx_http_auth_jwt_get_module_ctx(r);
 
-    /* after an internal redirect the restored context may hold a token that
-     * was opened under another auth_jwt_type: its checks do not carry over */
-    if (ctx != NULL && ctx->type == cf->type) {
+    /* after an internal redirect the restored context may belong to another
+     * location: its token and keys must not carry over */
+    if (ctx != NULL && ctx->conf == cf) {
         if (ctx->done < ctx->subrequest) {
             return NGX_AGAIN;
         }
@@ -3795,7 +3795,7 @@ ngx_http_auth_jwt_handler(ngx_http_request_t *r, ngx_int_t phase)
     }
     cleanup->handler = ngx_http_auth_jwt_cleanup;
     cleanup->data = ctx;
-    ctx->type = cf->type;
+    ctx->conf = cf;
 
     ngx_http_set_ctx(r, ctx, ngx_http_auth_jwt_module);
 
