@@ -1086,7 +1086,7 @@ ngx_http_auth_jwt_variable_find(ngx_http_request_t *r,
 {
     char *str = NULL, *prefix = NULL;
     const char *value;
-    size_t len, prefix_len;
+    size_t i, len, prefix_len;
     u_char *data, *key = NULL, *var;
     ngx_http_auth_jwt_ctx_t *ctx;
     ngx_http_auth_jwt_loc_conf_t *cf;
@@ -1144,7 +1144,7 @@ ngx_http_auth_jwt_variable_find(ngx_http_request_t *r,
     value = (*jwt_get)(ctx->jwt, (char *) key,
                        cf->nested.delimiter, cf->nested.quote);
     if (value == NULL) {
-        size_t i, t;
+        size_t t;
 
         str = (*jwt_get_json)(ctx->jwt, (char *) key,
                               cf->nested.delimiter, cf->nested.quote,
@@ -1178,7 +1178,10 @@ ngx_http_auth_jwt_variable_find(ngx_http_request_t *r,
     if (data == NULL) {
         return NGX_ERROR;
     }
-    ngx_memcpy(data, value, len);
+    /* a claim must not be able to split a header it is copied into */
+    for (i = 0; i < len; i++) {
+        data[i] = (value[i] == CR || value[i] == LF) ? ' ' : value[i];
+    }
 
     v->data = data;
     v->len = len;
