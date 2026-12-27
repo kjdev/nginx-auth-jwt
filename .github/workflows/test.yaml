@@ -30,7 +30,6 @@ jobs:
         name: Set up step
         run: |
           sudo apt-get update
-          sudo apt-get upgrade -y --no-install-recommends
           sudo apt-get install -y --no-install-recommends \
             build-essential \
             ca-certificates \
