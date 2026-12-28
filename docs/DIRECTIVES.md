@@ -101,6 +101,8 @@ Behavior of `encrypted`:
 Behavior of `nested`:
 
 - The inner JWS extracted after decryption is verified with the signature verification keys (skipped when [auth_jwt_validate_sig](#auth_jwt_validate_sig) is `off`)
+- A `nested` location with it `off` is reported with a warning at configuration load, because anyone holding the public encryption key can forge tokens
+- A token whose inner JWS has the `alg` `none` is rejected regardless of [auth_jwt_validate_sig](#auth_jwt_validate_sig) and `alg` requirements
 - A decrypted plaintext containing any byte other than `A-Z`, `a-z`, `0-9`, `-`, `_` and `.` (including `=` padding and line breaks) is rejected
 - `$jwt_header_<name>` returns the header of the inner JWS
 - Decryption keys and signature verification keys may be placed in the same JWKS
@@ -230,7 +232,7 @@ Keeps keys obtained by `auth_jwt_key_request` in the worker process for `time`.
 - A response other than 200 is treated as a failed fetch
 - A response without any key used by the [auth_jwt_type](#auth_jwt_type) of the location (verification keys for `signed`, decryption keys for `encrypted`, either for `nested`) is also treated as a failed fetch
 - A response that lacks a kind of key (verification or decryption) which the unexpired cache holds is also treated as a failed fetch, even if the location does not use that kind (locations with different `auth_jwt_type` share the cache)
-- When the unexpired cache lacks a kind of key the location uses and `auth_jwt_key_file` does not supply it either, the keys are fetched again before expiry (not within 1 second of the last fetch of the entry; a `keyval` source is not refetched for missing decryption keys). If `nested` takes signature verification keys and decryption keys from separate cached `auth_jwt_key_request` entries, each is fetched every second, so put one kind in `auth_jwt_key_file` or both in one JWKS
+- When neither `auth_jwt_key_file` nor any unexpired cache holds a kind of key the location uses, the entries that can provide that kind are fetched again before expiry (not within 1 second of the last fetch of the entry; a `keyval` source is not refetched for missing decryption keys)
 - If a fetch fails after expiry, the keys from that key source become unavailable; tokens verifiable with keys from other sources, such as `auth_jwt_key_file`, still validate
 - A compressed response is rejected before the freshness check, so the fallback to unexpired cached keys does not apply
 - Each cache entry must return the same key set to every request that uses it; for an endpoint that selects keys by request header or host, use `auth_jwt_key_request` with a variable URI or set `auth_jwt_key_cache 0` in that location

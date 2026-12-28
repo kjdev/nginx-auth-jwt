@@ -197,7 +197,7 @@ A revocation list with `reload=` is monitored by each worker independently.
 ## JWE Handling
 
 - `auth_jwt_type encrypted` does not verify a signature. Successful decryption does not authenticate the sender: with RSA-OAEP anyone holding the public key can create a token with arbitrary claims, so use `nested` when the issuer must be authenticated
-- With `auth_jwt_type nested`, turning [auth_jwt_validate_sig](DIRECTIVES.md#auth_jwt_validate_sig) `off` lets anyone holding the public encryption key forge tokens
+- With `auth_jwt_type nested`, turning [auth_jwt_validate_sig](DIRECTIVES.md#auth_jwt_validate_sig) `off` lets anyone holding the public encryption key forge tokens. Such a configuration is reported with a warning at load
 - Decryption keys are RSA private keys or `oct` keys with `alg`, and may be placed in the same file as signature verification keys. Because they contain private key material, restrict their permissions as described in [Protect Key Files](#protect-key-files)
 - Reasons for a decryption failure (key mismatch, tampering, unsupported algorithm, and so on) are not distinguished to the client; all of them result in 401
 - RSA1_5, ECDH-ES and PBES2 are not supported. PKCS#1 v1.5 key decryption is not accepted, so there is no Bleichenbacher-style attack surface
