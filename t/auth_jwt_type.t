@@ -3,11 +3,26 @@ use Test::Nginx::Socket 'no_plan';
 no_root_location();
 no_shuffle();
 
+our $plain_token =
+    'eyJhbGciOiJkaXIiLCJlbmMiOiJBMjU2R0NNIiwia2lkIjoiZGlyMSJ9..QVUtMuICdvyijtJo.NfavxxmHTHqPO5IRyCKslPQqlTc7oZL5-BsIXv11cEImkLsCnQ.EFsQJ_9JGnIB-dSaG1nkAg';
+our $dir_token =
+    'eyJhbGciOiJkaXIiLCJlbmMiOiJBMjU2R0NNIiwia2lkIjoiZGlyMSJ9..8oT9UxybKWn2lWoL.RTeC4F6YxoVPVFwRdJa8EF7RfIFSMD33ljFyXK_6jrb4HVSgNMHcogwZ5MaZkRR6nF0M8XNd2VB9eIDgL3u6tLLlUJSQJEEHesL-WHZf-iJfw7ZA0AsHcJwr9AgJAVe8HNmT2ejAy5qb5YbvzLVr4lfirT4ft4cGoZ5dWomHRx8.aXZFmc9ebVkejav1Z6bubg';
+our $nested_token =
+    'eyJhbGciOiJSU0EtT0FFUCIsImVuYyI6IkEyNTZHQ00iLCJraWQiOiJyc2ExIiwiY3R5IjoiSldUIn0.bwg43hr_0pzlovPiwms0mWwuUuyBNo6GrBj6oE4VdOrYrLY0adHhH-0_b8SlvKi23HIPYTI0hKpTrEsslMRziHxpSREt5PFq8KWpENkaMPZQvb5lKCRe89K2E2lyc1e8QIBvFm6yNHMWk3dYszutebiYj7dLf3FjwLwkoHsia2MeAmiyzgDM1Rk2A0GDvW46jiNRMZvGV9iwYQBcOTO91g6Sw1ybG6nsKaH0IOqDy01Zd7_WPcypGts7Uz0UPe6ioAC3A-PokGpNwBBKcY71_BKv_M2qgaDfkJCbcrxoEHkXY5sPiNgo1eVBTiQihWPqZ9cIGTOl8xJj9m2ZOsgqYw.NBdorWOsy1vWV7C1.i817OZncQQmFcGywseLVDiaOVRY2nEQwmfZ-Kajg-yhJWeiuh87JKNgk_bQH7s-2oMdPLnR5K-nwgeo4fEqP9ysQhY1Dh5Vqg5xC86pjeEuJLkKJ1a-tj8P7X-OeTBCIA99Bmz4ZRCc9oniaX4T5NY2W2Oe9BZMy3BOaPPk_ObGWWbD5kwRw_TjNQX3pp_70zmwlqadQtvy8Bkq3OBubZI9wvoUmhcejqAu21VljP6mRkeKh0nqULarklBF0ZhrajY3ZSB-rFDjhIHgaL4hQiLJdc9i331hGpAzTLvM-eNUPebk-G8KvxP30YN1U7ycOc41CIuWpuGykT2uSe4fuu3Ir-G2DpI2n8R2pHK6PrvLnHr8H_vkLFRWGKU8aaGs9IrVL.uFhgCuu7naYo3tOpv2tUFA';
+our $signed_token =
+    'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCIsImtpZCI6InNpZzEifQ.eyJpc3MiOiJodHRwczovL2p3ZS5pc3N1ZXIuZXhhbXBsZS5jb20iLCJzdWIiOiJuZXN0ZWQtdXNlciIsImF1ZCI6Imp3ZS5hdWRpZW5jZS5leGFtcGxlLmNvbSIsImV4cCI6NDEzMzg2MjAwMCwiZW1haWwiOiJuZXN0ZWQtdXNlckBleGFtcGxlLmNvbSJ9.Njya5FhzI4dmCanYtrBNMCSwp7LBrPt6UiXBUgIvYfE';
+our $nested_bad_sig_token =
+    'eyJhbGciOiJSU0EtT0FFUCIsImVuYyI6IkEyNTZHQ00iLCJraWQiOiJyc2ExIiwiY3R5IjoiSldUIn0.SgMelzjlUE_Lb8q61usvSu0SPZv4ZR62XRZx32_jins8tpK4AdVDsxIHJvnQforiWFrFlEaIa84hmM0oVV6yADOhulG2opwi-V4_jmAWXYQjo2huNAq5kIyTzKK5jUVDTdAmjEKtF4PyeF4n1hh3r-6ympGzvCbKtglp89gh22N6-AtrrA3_AXiF5a3MO3rxkbGy9yeZZC7x-2KqDV5w7GaTBq9fqj-OffweS186cYx-fyXXfQYGBx6BZeakckw6041LAI30YIRqnXT4rZehBGVvyuaTpfbou2DCXkEdJ9H5dx06lEsBTx7tHlaivBm6NIWJJ5E7jA_33GzB-YPhGQ.ohv9_dwoZLI5yUv6.UKCh0rnRZwGx9KEQeBPlDXVAq1Ip5n_Am08fu8gsBgreechS1DwaICHbv2jbpuQXttrwAR1vw72YkObc9i9D7BDHhFnCRhDGf-AzrUvwTsJdi5Kgv6jA3fAxTVkUyJiixNk2FJapd77a9AsYi8lVJPAu2QtaUL4P5j-I_7duz9vy7Ek-80H3agW6UOn9_zQvw32fN9xNdnnLz9efXbDA65SdgEDUHMDDDbTURr_HeaqLDyxJ-Tggbu9eBrF3rx_oU_juHLRtfpmNAEgmGpATPBvc1YBEGgnnTSdQ1JQjQlp5GoUgm5-1V-JILzOBUK3KDv6jCH2iwj4NGM9WLlKS52ToXlskxG1R-HzBt1tyg_rZ5W2hdc2SCUwKCfscM6LdAdu9.POSvu7_1XsvzFwacZG1c-w';
+our $redirect_token =
+    'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCIsImtpZCI6InNpZzEifQ.eyJzdWIiOiJwbGFpbi11c2VyIiwiZXhwIjo0MTMzODYyMDAwfQ.ZSsVSHerEt_J17jyvBo3NEVr0rrFGgdNSHu2jHCYx8s';
+our $nested_none_token =
+    'eyJhbGciOiJSU0EtT0FFUCIsImVuYyI6IkEyNTZHQ00iLCJraWQiOiJyc2ExIiwiY3R5IjoiSldUIn0.PvO9zZ6cfV2fBrHPcGadproKaD_SvYMLc84jwIIzeCt9D35oDwtGK4OGjd1RE462NmDluomDnDn1L-lpfZh8_HeHca9mXatVqc9v0eq822Y7xtg88TTwoEMsfqjEfAiZTadEiK0mhn_yYMSIZ0K-zF5Zmgn_WEmpoC1gx4hjsp0kSo9s6lbyaux0n_RzM0cXYCoUsoZ_l9vkjIn1d70nClo_ymNYDveW9AkgR0AUrwM1sQGbGejNw2agDDL932wj3TmubIylbUvXAIASSv8_d1ONcYfL8HgFWlo2uzpzQinz4jUUUHaGn_EarRpL5WMFmINjQzAGv2aNkqgYDu7NNQ.sJnRCEsoyXmxYULJ.4jMkRy-f4h08t1aNfmrOrpkyF196v1g6b8SRyS6ArftP9Hg69Tn6uLxowvnKnrYeufvpTrV3mmJZWWSSXAcyAeiLSGNUJzEtnLoU-47czyPU4biAq1-Axz3CBeukja5HNKPT6rIub6czzqsXp9a2OVspIRrCgfGmdY9WHgLh-uHhvf2N7t0Kkm_yehM4PbLAEbqtoyQ0Bc4cLl4DLTCcjxwypimkq7f5Z_0MIGTk3hALKkCwxir5tQ.ZTOLPsI1n39-7YTSGQqKdQ';
+
 run_tests();
 
 __DATA__
 
-=== encrypted rsa_oaep_a256gcm
+=== encrypted: rsa_oaep_a256gcm
 --- http_config
 include $TEST_NGINX_CONF_DIR/authorized_server.conf;
 --- config
@@ -28,7 +43,7 @@ X-Jwt-Claim-Aud: jwe.audience.example.com
 X-Jwt-Claim-Email: rsa-oaep@example.com
 --- error_code: 200
 
-=== encrypted rsa_oaep256_a128cbc
+=== encrypted: rsa_oaep256_a128cbc
 --- http_config
 include $TEST_NGINX_CONF_DIR/authorized_server.conf;
 --- config
@@ -49,7 +64,7 @@ X-Jwt-Claim-Aud: jwe.audience.example.com
 X-Jwt-Claim-Email: rsa-oaep-256@example.com
 --- error_code: 200
 
-=== encrypted a256kw_a128cbc
+=== encrypted: a256kw_a128cbc
 --- http_config
 include $TEST_NGINX_CONF_DIR/authorized_server.conf;
 --- config
@@ -70,7 +85,7 @@ X-Jwt-Claim-Aud: jwe.audience.example.com
 X-Jwt-Claim-Email: a256kw@example.com
 --- error_code: 200
 
-=== encrypted a256kw_a192gcm
+=== encrypted: a256kw_a192gcm
 --- http_config
 include $TEST_NGINX_CONF_DIR/authorized_server.conf;
 --- config
@@ -91,7 +106,7 @@ X-Jwt-Claim-Aud: jwe.audience.example.com
 X-Jwt-Claim-Email: a256kw-192@example.com
 --- error_code: 200
 
-=== encrypted dir_a256gcm
+=== encrypted: dir_a256gcm
 --- http_config
 include $TEST_NGINX_CONF_DIR/authorized_server.conf;
 --- config
@@ -103,16 +118,18 @@ location / {
 }
 --- request
 GET /
---- more_headers
-Authorization: Bearer eyJhbGciOiJkaXIiLCJlbmMiOiJBMjU2R0NNIiwia2lkIjoiZGlyMSJ9..8oT9UxybKWn2lWoL.RTeC4F6YxoVPVFwRdJa8EF7RfIFSMD33ljFyXK_6jrb4HVSgNMHcogwZ5MaZkRR6nF0M8XNd2VB9eIDgL3u6tLLlUJSQJEEHesL-WHZf-iJfw7ZA0AsHcJwr9AgJAVe8HNmT2ejAy5qb5YbvzLVr4lfirT4ft4cGoZ5dWomHRx8.aXZFmc9ebVkejav1Z6bubg
+--- more_headers eval
+qq{Authorization: Bearer $::dir_token}
 --- response_headers
 X-Jwt-Claim-Iss: https://jwe.issuer.example.com
 X-Jwt-Claim-Sub: dir
 X-Jwt-Claim-Aud: jwe.audience.example.com
 X-Jwt-Claim-Email: dir@example.com
 --- error_code: 200
+--- no_error_log
+JWKS produced zero usable keys
 
-=== encrypted dir_a256cbc512
+=== encrypted: dir_a256cbc512
 --- http_config
 include $TEST_NGINX_CONF_DIR/authorized_server.conf;
 --- config
@@ -133,7 +150,7 @@ X-Jwt-Claim-Aud: jwe.audience.example.com
 X-Jwt-Claim-Email: dir-512@example.com
 --- error_code: 200
 
-=== encrypted a128gcmkw_a128gcm
+=== encrypted: a128gcmkw_a128gcm
 --- http_config
 include $TEST_NGINX_CONF_DIR/authorized_server.conf;
 --- config
@@ -299,8 +316,8 @@ location / {
 }
 --- request
 GET /
---- more_headers
-Authorization: Bearer eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCIsImtpZCI6InNpZzEifQ.eyJpc3MiOiJodHRwczovL2p3ZS5pc3N1ZXIuZXhhbXBsZS5jb20iLCJzdWIiOiJuZXN0ZWQtdXNlciIsImF1ZCI6Imp3ZS5hdWRpZW5jZS5leGFtcGxlLmNvbSIsImV4cCI6NDEzMzg2MjAwMCwiZW1haWwiOiJuZXN0ZWQtdXNlckBleGFtcGxlLmNvbSJ9.Njya5FhzI4dmCanYtrBNMCSwp7LBrPt6UiXBUgIvYfE
+--- more_headers eval
+qq{Authorization: Bearer $::signed_token}
 --- error_code: 401
 --- error_log: failed to parse jwt token
 --- log_level: info
@@ -315,19 +332,9 @@ location / {
   auth_jwt_key_file $TEST_NGINX_DATA_DIR/jwe/jwe_public.jwks;
 }
 --- must_die
---- error_log: failed to load jwks file
-
-=== encrypted: public-only key reports why it has no usable key
---- http_config
-include $TEST_NGINX_CONF_DIR/authorized_server.conf;
---- config
-location / {
-  auth_jwt "";
-  auth_jwt_type encrypted;
-  auth_jwt_key_file $TEST_NGINX_DATA_DIR/jwe/jwe_public.jwks;
-}
---- must_die
---- error_log: JWKS produced zero usable keys
+--- error_log
+failed to load jwks file
+JWKS produced zero usable keys
 
 === encrypted: verification-only keys reject the request
 --- http_config
@@ -341,8 +348,8 @@ location / {
 }
 --- request
 GET /
---- more_headers
-Authorization: Bearer eyJhbGciOiJkaXIiLCJlbmMiOiJBMjU2R0NNIiwia2lkIjoiZGlyMSJ9..QVUtMuICdvyijtJo.NfavxxmHTHqPO5IRyCKslPQqlTc7oZL5-BsIXv11cEImkLsCnQ.EFsQJ_9JGnIB-dSaG1nkAg
+--- more_headers eval
+qq{Authorization: Bearer $::plain_token}
 --- error_code: 401
 --- log_level: info
 --- error_log: rejected due to without decryption key
@@ -390,8 +397,8 @@ location / {
 }
 --- request
 GET /
---- more_headers
-Authorization: Bearer eyJhbGciOiJkaXIiLCJlbmMiOiJBMjU2R0NNIiwia2lkIjoiZGlyMSJ9..8oT9UxybKWn2lWoL.RTeC4F6YxoVPVFwRdJa8EF7RfIFSMD33ljFyXK_6jrb4HVSgNMHcogwZ5MaZkRR6nF0M8XNd2VB9eIDgL3u6tLLlUJSQJEEHesL-WHZf-iJfw7ZA0AsHcJwr9AgJAVe8HNmT2ejAy5qb5YbvzLVr4lfirT4ft4cGoZ5dWomHRx8.aXZFmc9ebVkejav1Z6bubg
+--- more_headers eval
+qq{Authorization: Bearer $::dir_token}
 --- response_headers
 X-Jwt-Payload: {"iss":"https://jwe.issuer.example.com","sub":"dir","aud":"jwe.audience.example.com","exp":4133862000,"email":"dir@example.com"}
 --- error_code: 200
@@ -410,8 +417,8 @@ location / {
 }
 --- request
 GET /
---- more_headers
-Authorization: Bearer eyJhbGciOiJkaXIiLCJlbmMiOiJBMjU2R0NNIiwia2lkIjoiZGlyMSJ9..8oT9UxybKWn2lWoL.RTeC4F6YxoVPVFwRdJa8EF7RfIFSMD33ljFyXK_6jrb4HVSgNMHcogwZ5MaZkRR6nF0M8XNd2VB9eIDgL3u6tLLlUJSQJEEHesL-WHZf-iJfw7ZA0AsHcJwr9AgJAVe8HNmT2ejAy5qb5YbvzLVr4lfirT4ft4cGoZ5dWomHRx8.aXZFmc9ebVkejav1Z6bubg
+--- more_headers eval
+qq{Authorization: Bearer $::dir_token}
 --- response_headers
 X-Jwt-Header-Enc: A256GCM
 X-Jwt-Header-Alg: dir
@@ -430,8 +437,8 @@ location / {
 }
 --- request
 GET /
---- more_headers
-Authorization: Bearer eyJhbGciOiJkaXIiLCJlbmMiOiJBMjU2R0NNIiwia2lkIjoiZGlyMSJ9..8oT9UxybKWn2lWoL.RTeC4F6YxoVPVFwRdJa8EF7RfIFSMD33ljFyXK_6jrb4HVSgNMHcogwZ5MaZkRR6nF0M8XNd2VB9eIDgL3u6tLLlUJSQJEEHesL-WHZf-iJfw7ZA0AsHcJwr9AgJAVe8HNmT2ejAy5qb5YbvzLVr4lfirT4ft4cGoZ5dWomHRx8.aXZFmc9ebVkejav1Z6bubg
+--- more_headers eval
+qq{Authorization: Bearer $::dir_token}
 --- response_headers
 X-Jwt-Claim-Iss: https://jwe.issuer.example.com
 X-Jwt-Claim-Sub: dir
@@ -452,14 +459,14 @@ location / {
 }
 --- request
 GET /
---- more_headers
-Authorization: Bearer eyJhbGciOiJkaXIiLCJlbmMiOiJBMjU2R0NNIiwia2lkIjoiZGlyMSJ9..8oT9UxybKWn2lWoL.RTeC4F6YxoVPVFwRdJa8EF7RfIFSMD33ljFyXK_6jrb4HVSgNMHcogwZ5MaZkRR6nF0M8XNd2VB9eIDgL3u6tLLlUJSQJEEHesL-WHZf-iJfw7ZA0AsHcJwr9AgJAVe8HNmT2ejAy5qb5YbvzLVr4lfirT4ft4cGoZ5dWomHRx8.aXZFmc9ebVkejav1Z6bubg
+--- more_headers eval
+qq{Authorization: Bearer $::dir_token}
 --- response_headers
 X-Jwt-Claim-Iss:
 X-Jwt-Claim-Sub:
 --- error_code: 401
 
-=== nested
+=== nested: decrypt and verify
 --- http_config
 include $TEST_NGINX_CONF_DIR/authorized_server.conf;
 --- config
@@ -471,8 +478,8 @@ location / {
 }
 --- request
 GET /
---- more_headers
-Authorization: Bearer eyJhbGciOiJSU0EtT0FFUCIsImVuYyI6IkEyNTZHQ00iLCJraWQiOiJyc2ExIiwiY3R5IjoiSldUIn0.bwg43hr_0pzlovPiwms0mWwuUuyBNo6GrBj6oE4VdOrYrLY0adHhH-0_b8SlvKi23HIPYTI0hKpTrEsslMRziHxpSREt5PFq8KWpENkaMPZQvb5lKCRe89K2E2lyc1e8QIBvFm6yNHMWk3dYszutebiYj7dLf3FjwLwkoHsia2MeAmiyzgDM1Rk2A0GDvW46jiNRMZvGV9iwYQBcOTO91g6Sw1ybG6nsKaH0IOqDy01Zd7_WPcypGts7Uz0UPe6ioAC3A-PokGpNwBBKcY71_BKv_M2qgaDfkJCbcrxoEHkXY5sPiNgo1eVBTiQihWPqZ9cIGTOl8xJj9m2ZOsgqYw.NBdorWOsy1vWV7C1.i817OZncQQmFcGywseLVDiaOVRY2nEQwmfZ-Kajg-yhJWeiuh87JKNgk_bQH7s-2oMdPLnR5K-nwgeo4fEqP9ysQhY1Dh5Vqg5xC86pjeEuJLkKJ1a-tj8P7X-OeTBCIA99Bmz4ZRCc9oniaX4T5NY2W2Oe9BZMy3BOaPPk_ObGWWbD5kwRw_TjNQX3pp_70zmwlqadQtvy8Bkq3OBubZI9wvoUmhcejqAu21VljP6mRkeKh0nqULarklBF0ZhrajY3ZSB-rFDjhIHgaL4hQiLJdc9i331hGpAzTLvM-eNUPebk-G8KvxP30YN1U7ycOc41CIuWpuGykT2uSe4fuu3Ir-G2DpI2n8R2pHK6PrvLnHr8H_vkLFRWGKU8aaGs9IrVL.uFhgCuu7naYo3tOpv2tUFA
+--- more_headers eval
+qq{Authorization: Bearer $::nested_token}
 --- response_headers
 X-Jwt-Claim-Iss: https://jwe.issuer.example.com
 X-Jwt-Claim-Sub: nested-user
@@ -493,8 +500,8 @@ location / {
 }
 --- request
 GET /
---- more_headers
-Authorization: Bearer eyJhbGciOiJSU0EtT0FFUCIsImVuYyI6IkEyNTZHQ00iLCJraWQiOiJyc2ExIiwiY3R5IjoiSldUIn0.bwg43hr_0pzlovPiwms0mWwuUuyBNo6GrBj6oE4VdOrYrLY0adHhH-0_b8SlvKi23HIPYTI0hKpTrEsslMRziHxpSREt5PFq8KWpENkaMPZQvb5lKCRe89K2E2lyc1e8QIBvFm6yNHMWk3dYszutebiYj7dLf3FjwLwkoHsia2MeAmiyzgDM1Rk2A0GDvW46jiNRMZvGV9iwYQBcOTO91g6Sw1ybG6nsKaH0IOqDy01Zd7_WPcypGts7Uz0UPe6ioAC3A-PokGpNwBBKcY71_BKv_M2qgaDfkJCbcrxoEHkXY5sPiNgo1eVBTiQihWPqZ9cIGTOl8xJj9m2ZOsgqYw.NBdorWOsy1vWV7C1.i817OZncQQmFcGywseLVDiaOVRY2nEQwmfZ-Kajg-yhJWeiuh87JKNgk_bQH7s-2oMdPLnR5K-nwgeo4fEqP9ysQhY1Dh5Vqg5xC86pjeEuJLkKJ1a-tj8P7X-OeTBCIA99Bmz4ZRCc9oniaX4T5NY2W2Oe9BZMy3BOaPPk_ObGWWbD5kwRw_TjNQX3pp_70zmwlqadQtvy8Bkq3OBubZI9wvoUmhcejqAu21VljP6mRkeKh0nqULarklBF0ZhrajY3ZSB-rFDjhIHgaL4hQiLJdc9i331hGpAzTLvM-eNUPebk-G8KvxP30YN1U7ycOc41CIuWpuGykT2uSe4fuu3Ir-G2DpI2n8R2pHK6PrvLnHr8H_vkLFRWGKU8aaGs9IrVL.uFhgCuu7naYo3tOpv2tUFA
+--- more_headers eval
+qq{Authorization: Bearer $::nested_token}
 --- response_headers
 X-Jwt-Payload: eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCIsImtpZCI6InNpZzEifQ.eyJpc3MiOiJodHRwczovL2p3ZS5pc3N1ZXIuZXhhbXBsZS5jb20iLCJzdWIiOiJuZXN0ZWQtdXNlciIsImF1ZCI6Imp3ZS5hdWRpZW5jZS5leGFtcGxlLmNvbSIsImV4cCI6NDEzMzg2MjAwMCwiZW1haWwiOiJuZXN0ZWQtdXNlckBleGFtcGxlLmNvbSJ9.Njya5FhzI4dmCanYtrBNMCSwp7LBrPt6UiXBUgIvYfE
 --- error_code: 200
@@ -512,8 +519,8 @@ location / {
 }
 --- request
 GET /
---- more_headers
-Authorization: Bearer eyJhbGciOiJSU0EtT0FFUCIsImVuYyI6IkEyNTZHQ00iLCJraWQiOiJyc2ExIiwiY3R5IjoiSldUIn0.bwg43hr_0pzlovPiwms0mWwuUuyBNo6GrBj6oE4VdOrYrLY0adHhH-0_b8SlvKi23HIPYTI0hKpTrEsslMRziHxpSREt5PFq8KWpENkaMPZQvb5lKCRe89K2E2lyc1e8QIBvFm6yNHMWk3dYszutebiYj7dLf3FjwLwkoHsia2MeAmiyzgDM1Rk2A0GDvW46jiNRMZvGV9iwYQBcOTO91g6Sw1ybG6nsKaH0IOqDy01Zd7_WPcypGts7Uz0UPe6ioAC3A-PokGpNwBBKcY71_BKv_M2qgaDfkJCbcrxoEHkXY5sPiNgo1eVBTiQihWPqZ9cIGTOl8xJj9m2ZOsgqYw.NBdorWOsy1vWV7C1.i817OZncQQmFcGywseLVDiaOVRY2nEQwmfZ-Kajg-yhJWeiuh87JKNgk_bQH7s-2oMdPLnR5K-nwgeo4fEqP9ysQhY1Dh5Vqg5xC86pjeEuJLkKJ1a-tj8P7X-OeTBCIA99Bmz4ZRCc9oniaX4T5NY2W2Oe9BZMy3BOaPPk_ObGWWbD5kwRw_TjNQX3pp_70zmwlqadQtvy8Bkq3OBubZI9wvoUmhcejqAu21VljP6mRkeKh0nqULarklBF0ZhrajY3ZSB-rFDjhIHgaL4hQiLJdc9i331hGpAzTLvM-eNUPebk-G8KvxP30YN1U7ycOc41CIuWpuGykT2uSe4fuu3Ir-G2DpI2n8R2pHK6PrvLnHr8H_vkLFRWGKU8aaGs9IrVL.uFhgCuu7naYo3tOpv2tUFA
+--- more_headers eval
+qq{Authorization: Bearer $::nested_token}
 --- response_headers
 X-Jwt-Header-Alg: HS256
 --- error_code: 200
@@ -530,8 +537,8 @@ location / {
 }
 --- request
 GET /
---- more_headers
-Authorization: Bearer eyJhbGciOiJSU0EtT0FFUCIsImVuYyI6IkEyNTZHQ00iLCJraWQiOiJyc2ExIiwiY3R5IjoiSldUIn0.SgMelzjlUE_Lb8q61usvSu0SPZv4ZR62XRZx32_jins8tpK4AdVDsxIHJvnQforiWFrFlEaIa84hmM0oVV6yADOhulG2opwi-V4_jmAWXYQjo2huNAq5kIyTzKK5jUVDTdAmjEKtF4PyeF4n1hh3r-6ympGzvCbKtglp89gh22N6-AtrrA3_AXiF5a3MO3rxkbGy9yeZZC7x-2KqDV5w7GaTBq9fqj-OffweS186cYx-fyXXfQYGBx6BZeakckw6041LAI30YIRqnXT4rZehBGVvyuaTpfbou2DCXkEdJ9H5dx06lEsBTx7tHlaivBm6NIWJJ5E7jA_33GzB-YPhGQ.ohv9_dwoZLI5yUv6.UKCh0rnRZwGx9KEQeBPlDXVAq1Ip5n_Am08fu8gsBgreechS1DwaICHbv2jbpuQXttrwAR1vw72YkObc9i9D7BDHhFnCRhDGf-AzrUvwTsJdi5Kgv6jA3fAxTVkUyJiixNk2FJapd77a9AsYi8lVJPAu2QtaUL4P5j-I_7duz9vy7Ek-80H3agW6UOn9_zQvw32fN9xNdnnLz9efXbDA65SdgEDUHMDDDbTURr_HeaqLDyxJ-Tggbu9eBrF3rx_oU_juHLRtfpmNAEgmGpATPBvc1YBEGgnnTSdQ1JQjQlp5GoUgm5-1V-JILzOBUK3KDv6jCH2iwj4NGM9WLlKS52ToXlskxG1R-HzBt1tyg_rZ5W2hdc2SCUwKCfscM6LdAdu9.POSvu7_1XsvzFwacZG1c-w
+--- more_headers eval
+qq{Authorization: Bearer $::nested_bad_sig_token}
 --- response_headers
 X-Jwt-Claim-Iss:
 X-Jwt-Claim-Sub:
@@ -552,8 +559,8 @@ location / {
 }
 --- request
 GET /
---- more_headers
-Authorization: Bearer eyJhbGciOiJSU0EtT0FFUCIsImVuYyI6IkEyNTZHQ00iLCJraWQiOiJyc2ExIiwiY3R5IjoiSldUIn0.SgMelzjlUE_Lb8q61usvSu0SPZv4ZR62XRZx32_jins8tpK4AdVDsxIHJvnQforiWFrFlEaIa84hmM0oVV6yADOhulG2opwi-V4_jmAWXYQjo2huNAq5kIyTzKK5jUVDTdAmjEKtF4PyeF4n1hh3r-6ympGzvCbKtglp89gh22N6-AtrrA3_AXiF5a3MO3rxkbGy9yeZZC7x-2KqDV5w7GaTBq9fqj-OffweS186cYx-fyXXfQYGBx6BZeakckw6041LAI30YIRqnXT4rZehBGVvyuaTpfbou2DCXkEdJ9H5dx06lEsBTx7tHlaivBm6NIWJJ5E7jA_33GzB-YPhGQ.ohv9_dwoZLI5yUv6.UKCh0rnRZwGx9KEQeBPlDXVAq1Ip5n_Am08fu8gsBgreechS1DwaICHbv2jbpuQXttrwAR1vw72YkObc9i9D7BDHhFnCRhDGf-AzrUvwTsJdi5Kgv6jA3fAxTVkUyJiixNk2FJapd77a9AsYi8lVJPAu2QtaUL4P5j-I_7duz9vy7Ek-80H3agW6UOn9_zQvw32fN9xNdnnLz9efXbDA65SdgEDUHMDDDbTURr_HeaqLDyxJ-Tggbu9eBrF3rx_oU_juHLRtfpmNAEgmGpATPBvc1YBEGgnnTSdQ1JQjQlp5GoUgm5-1V-JILzOBUK3KDv6jCH2iwj4NGM9WLlKS52ToXlskxG1R-HzBt1tyg_rZ5W2hdc2SCUwKCfscM6LdAdu9.POSvu7_1XsvzFwacZG1c-w
+--- more_headers eval
+qq{Authorization: Bearer $::nested_bad_sig_token}
 --- response_headers
 X-Jwt-Claim-Iss: https://jwe.issuer.example.com
 X-Jwt-Claim-Sub: nested-user
@@ -591,8 +598,8 @@ location / {
 }
 --- request
 GET /
---- more_headers
-Authorization: Bearer eyJhbGciOiJkaXIiLCJlbmMiOiJBMjU2R0NNIiwia2lkIjoiZGlyMSJ9..8oT9UxybKWn2lWoL.RTeC4F6YxoVPVFwRdJa8EF7RfIFSMD33ljFyXK_6jrb4HVSgNMHcogwZ5MaZkRR6nF0M8XNd2VB9eIDgL3u6tLLlUJSQJEEHesL-WHZf-iJfw7ZA0AsHcJwr9AgJAVe8HNmT2ejAy5qb5YbvzLVr4lfirT4ft4cGoZ5dWomHRx8.aXZFmc9ebVkejav1Z6bubg
+--- more_headers eval
+qq{Authorization: Bearer $::dir_token}
 --- error_code: 401
 
 === nested: no verification key for inner
@@ -607,14 +614,14 @@ location / {
 }
 --- request
 GET /
---- more_headers
-Authorization: Bearer eyJhbGciOiJSU0EtT0FFUCIsImVuYyI6IkEyNTZHQ00iLCJraWQiOiJyc2ExIiwiY3R5IjoiSldUIn0.bwg43hr_0pzlovPiwms0mWwuUuyBNo6GrBj6oE4VdOrYrLY0adHhH-0_b8SlvKi23HIPYTI0hKpTrEsslMRziHxpSREt5PFq8KWpENkaMPZQvb5lKCRe89K2E2lyc1e8QIBvFm6yNHMWk3dYszutebiYj7dLf3FjwLwkoHsia2MeAmiyzgDM1Rk2A0GDvW46jiNRMZvGV9iwYQBcOTO91g6Sw1ybG6nsKaH0IOqDy01Zd7_WPcypGts7Uz0UPe6ioAC3A-PokGpNwBBKcY71_BKv_M2qgaDfkJCbcrxoEHkXY5sPiNgo1eVBTiQihWPqZ9cIGTOl8xJj9m2ZOsgqYw.NBdorWOsy1vWV7C1.i817OZncQQmFcGywseLVDiaOVRY2nEQwmfZ-Kajg-yhJWeiuh87JKNgk_bQH7s-2oMdPLnR5K-nwgeo4fEqP9ysQhY1Dh5Vqg5xC86pjeEuJLkKJ1a-tj8P7X-OeTBCIA99Bmz4ZRCc9oniaX4T5NY2W2Oe9BZMy3BOaPPk_ObGWWbD5kwRw_TjNQX3pp_70zmwlqadQtvy8Bkq3OBubZI9wvoUmhcejqAu21VljP6mRkeKh0nqULarklBF0ZhrajY3ZSB-rFDjhIHgaL4hQiLJdc9i331hGpAzTLvM-eNUPebk-G8KvxP30YN1U7ycOc41CIuWpuGykT2uSe4fuu3Ir-G2DpI2n8R2pHK6PrvLnHr8H_vkLFRWGKU8aaGs9IrVL.uFhgCuu7naYo3tOpv2tUFA
+--- more_headers eval
+qq{Authorization: Bearer $::nested_token}
 --- response_headers
 X-Jwt-Claim-Iss:
 X-Jwt-Claim-Sub:
 --- error_code: 401
 
-=== signed token on signed location
+=== signed: token is accepted
 --- http_config
 include $TEST_NGINX_CONF_DIR/authorized_server.conf;
 --- config
@@ -625,8 +632,8 @@ location / {
 }
 --- request
 GET /
---- more_headers
-Authorization: Bearer eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCIsImtpZCI6InNpZzEifQ.eyJpc3MiOiJodHRwczovL2p3ZS5pc3N1ZXIuZXhhbXBsZS5jb20iLCJzdWIiOiJuZXN0ZWQtdXNlciIsImF1ZCI6Imp3ZS5hdWRpZW5jZS5leGFtcGxlLmNvbSIsImV4cCI6NDEzMzg2MjAwMCwiZW1haWwiOiJuZXN0ZWQtdXNlckBleGFtcGxlLmNvbSJ9.Njya5FhzI4dmCanYtrBNMCSwp7LBrPt6UiXBUgIvYfE
+--- more_headers eval
+qq{Authorization: Bearer $::signed_token}
 --- response_headers
 X-Jwt-Claim-Iss: https://jwe.issuer.example.com
 X-Jwt-Claim-Sub: nested-user
@@ -634,7 +641,7 @@ X-Jwt-Claim-Aud: jwe.audience.example.com
 X-Jwt-Claim-Email: nested-user@example.com
 --- error_code: 200
 
-=== jwe token on signed location
+=== signed: jwe token is rejected
 --- http_config
 include $TEST_NGINX_CONF_DIR/authorized_server.conf;
 --- config
@@ -645,14 +652,14 @@ location / {
 }
 --- request
 GET /
---- more_headers
-Authorization: Bearer eyJhbGciOiJkaXIiLCJlbmMiOiJBMjU2R0NNIiwia2lkIjoiZGlyMSJ9..8oT9UxybKWn2lWoL.RTeC4F6YxoVPVFwRdJa8EF7RfIFSMD33ljFyXK_6jrb4HVSgNMHcogwZ5MaZkRR6nF0M8XNd2VB9eIDgL3u6tLLlUJSQJEEHesL-WHZf-iJfw7ZA0AsHcJwr9AgJAVe8HNmT2ejAy5qb5YbvzLVr4lfirT4ft4cGoZ5dWomHRx8.aXZFmc9ebVkejav1Z6bubg
+--- more_headers eval
+qq{Authorization: Bearer $::dir_token}
 --- response_headers
 X-Jwt-Claim-Iss:
 X-Jwt-Claim-Sub:
 --- error_code: 401
 
-=== jwt_payload empty for signed
+=== signed: jwt_payload is empty
 --- http_config
 include $TEST_NGINX_CONF_DIR/authorized_server.conf;
 --- config
@@ -664,8 +671,8 @@ location / {
 }
 --- request
 GET /
---- more_headers
-Authorization: Bearer eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCIsImtpZCI6InNpZzEifQ.eyJpc3MiOiJodHRwczovL2p3ZS5pc3N1ZXIuZXhhbXBsZS5jb20iLCJzdWIiOiJuZXN0ZWQtdXNlciIsImF1ZCI6Imp3ZS5hdWRpZW5jZS5leGFtcGxlLmNvbSIsImV4cCI6NDEzMzg2MjAwMCwiZW1haWwiOiJuZXN0ZWQtdXNlckBleGFtcGxlLmNvbSJ9.Njya5FhzI4dmCanYtrBNMCSwp7LBrPt6UiXBUgIvYfE
+--- more_headers eval
+qq{Authorization: Bearer $::signed_token}
 --- response_headers
 X-Jwt-Payload: []
 --- error_code: 200
@@ -682,7 +689,7 @@ location / {
 --- must_die
 --- error_log: invalid value "bogus"
 
-=== auth_jwt_type encrypted without key rejects the request
+=== encrypted: no key rejects the request
 --- http_config
 include $TEST_NGINX_CONF_DIR/authorized_server.conf;
 --- config
@@ -693,8 +700,8 @@ location / {
 }
 --- request
 GET /
---- more_headers
-Authorization: Bearer eyJhbGciOiJkaXIiLCJlbmMiOiJBMjU2R0NNIiwia2lkIjoiZGlyMSJ9..QVUtMuICdvyijtJo.NfavxxmHTHqPO5IRyCKslPQqlTc7oZL5-BsIXv11cEImkLsCnQ.EFsQJ_9JGnIB-dSaG1nkAg
+--- more_headers eval
+qq{Authorization: Bearer $::plain_token}
 --- error_code: 401
 --- log_level: info
 --- error_log: rejected due to without decryption key
@@ -760,8 +767,8 @@ location /b {
 }
 --- request
 GET /a
---- more_headers
-Authorization: Bearer eyJhbGciOiJkaXIiLCJlbmMiOiJBMjU2R0NNIiwia2lkIjoiZGlyMSJ9..8oT9UxybKWn2lWoL.RTeC4F6YxoVPVFwRdJa8EF7RfIFSMD33ljFyXK_6jrb4HVSgNMHcogwZ5MaZkRR6nF0M8XNd2VB9eIDgL3u6tLLlUJSQJEEHesL-WHZf-iJfw7ZA0AsHcJwr9AgJAVe8HNmT2ejAy5qb5YbvzLVr4lfirT4ft4cGoZ5dWomHRx8.aXZFmc9ebVkejav1Z6bubg
+--- more_headers eval
+qq{Authorization: Bearer $::dir_token}
 --- response_headers
 X-Jwt-Claim-Sub: dir
 --- error_code: 200
@@ -787,8 +794,8 @@ location /c {
 }
 --- request
 GET /a
---- more_headers
-Authorization: Bearer eyJhbGciOiJkaXIiLCJlbmMiOiJBMjU2R0NNIiwia2lkIjoiZGlyMSJ9..8oT9UxybKWn2lWoL.RTeC4F6YxoVPVFwRdJa8EF7RfIFSMD33ljFyXK_6jrb4HVSgNMHcogwZ5MaZkRR6nF0M8XNd2VB9eIDgL3u6tLLlUJSQJEEHesL-WHZf-iJfw7ZA0AsHcJwr9AgJAVe8HNmT2ejAy5qb5YbvzLVr4lfirT4ft4cGoZ5dWomHRx8.aXZFmc9ebVkejav1Z6bubg
+--- more_headers eval
+qq{Authorization: Bearer $::dir_token}
 --- response_headers
 X-Jwt-Claim-Sub: dir
 --- error_code: 200
@@ -865,8 +872,8 @@ location / {
 }
 --- request
 GET /
---- more_headers
-Authorization: Bearer eyJhbGciOiJkaXIiLCJlbmMiOiJBMjU2R0NNIiwia2lkIjoiZGlyMSJ9..QVUtMuICdvyijtJo.NfavxxmHTHqPO5IRyCKslPQqlTc7oZL5-BsIXv11cEImkLsCnQ.EFsQJ_9JGnIB-dSaG1nkAg
+--- more_headers eval
+qq{Authorization: Bearer $::plain_token}
 --- response_headers
 X-Jwt-Claim-Sub: plain-user
 --- error_code: 200
@@ -1001,8 +1008,8 @@ location / {
 }
 --- request
 GET /
---- more_headers
-Authorization: Bearer eyJhbGciOiJkaXIiLCJlbmMiOiJBMjU2R0NNIiwia2lkIjoiZGlyMSJ9..QVUtMuICdvyijtJo.NfavxxmHTHqPO5IRyCKslPQqlTc7oZL5-BsIXv11cEImkLsCnQ.EFsQJ_9JGnIB-dSaG1nkAg
+--- more_headers eval
+qq{Authorization: Bearer $::plain_token}
 --- error_code: 401
 --- log_level: info
 --- error_log: rejected due to kid in revocation list
@@ -1043,8 +1050,8 @@ location /b {
 }
 --- request
 GET /a
---- more_headers
-Authorization: Bearer eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCIsImtpZCI6InNpZzEifQ.eyJzdWIiOiJwbGFpbi11c2VyIiwiZXhwIjo0MTMzODYyMDAwfQ.ZSsVSHerEt_J17jyvBo3NEVr0rrFGgdNSHu2jHCYx8s
+--- more_headers eval
+qq{Authorization: Bearer $::redirect_token}
 --- error_code: 401
 
 === redirect: parse failure does not turn into decryption
@@ -1064,8 +1071,8 @@ location /b {
 }
 --- request
 GET /a
---- more_headers
-Authorization: Bearer eyJhbGciOiJkaXIiLCJlbmMiOiJBMjU2R0NNIiwia2lkIjoiZGlyMSJ9..QVUtMuICdvyijtJo.NfavxxmHTHqPO5IRyCKslPQqlTc7oZL5-BsIXv11cEImkLsCnQ.EFsQJ_9JGnIB-dSaG1nkAg
+--- more_headers eval
+qq{Authorization: Bearer $::plain_token}
 --- response_headers
 X-Jwt-Claim-Sub:
 --- error_code: 401
@@ -1104,8 +1111,8 @@ location / {
 }
 --- request
 GET /
---- more_headers
-Authorization: Bearer eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCIsImtpZCI6InNpZzEifQ.eyJzdWIiOiJwbGFpbi11c2VyIiwiZXhwIjo0MTMzODYyMDAwfQ.ZSsVSHerEt_J17jyvBo3NEVr0rrFGgdNSHu2jHCYx8s
+--- more_headers eval
+qq{Authorization: Bearer $::redirect_token}
 --- response_headers
 X-Jwt-Claim-Sub: plain-user
 --- error_code: 200
@@ -1125,8 +1132,8 @@ location / {
 }
 --- request
 GET /
---- more_headers
-Authorization: Bearer eyJhbGciOiJkaXIiLCJlbmMiOiJBMjU2R0NNIiwia2lkIjoiZGlyMSJ9..QVUtMuICdvyijtJo.NfavxxmHTHqPO5IRyCKslPQqlTc7oZL5-BsIXv11cEImkLsCnQ.EFsQJ_9JGnIB-dSaG1nkAg
+--- more_headers eval
+qq{Authorization: Bearer $::plain_token}
 --- response_headers
 X-Jwt-Claim-Sub: plain-user
 --- error_code: 200
@@ -1164,8 +1171,8 @@ location / {
 }
 --- request
 GET /
---- more_headers
-Authorization: Bearer eyJhbGciOiJkaXIiLCJlbmMiOiJBMjU2R0NNIiwia2lkIjoiZGlyMSJ9..QVUtMuICdvyijtJo.NfavxxmHTHqPO5IRyCKslPQqlTc7oZL5-BsIXv11cEImkLsCnQ.EFsQJ_9JGnIB-dSaG1nkAg
+--- more_headers eval
+qq{Authorization: Bearer $::plain_token}
 --- response_headers
 X-Jwt-Claim-Sub: plain-user
 --- error_code: 200
@@ -1186,8 +1193,8 @@ location = /jwe.jwks {
 }
 --- request
 GET /
---- more_headers
-Authorization: Bearer eyJhbGciOiJkaXIiLCJlbmMiOiJBMjU2R0NNIiwia2lkIjoiZGlyMSJ9..QVUtMuICdvyijtJo.NfavxxmHTHqPO5IRyCKslPQqlTc7oZL5-BsIXv11cEImkLsCnQ.EFsQJ_9JGnIB-dSaG1nkAg
+--- more_headers eval
+qq{Authorization: Bearer $::plain_token}
 --- response_headers
 X-Jwt-Claim-Sub: plain-user
 --- error_code: 200
@@ -1209,11 +1216,14 @@ location = /jwe.jwks {
 }
 --- request
 GET /
---- more_headers
-Authorization: Bearer eyJhbGciOiJkaXIiLCJlbmMiOiJBMjU2R0NNIiwia2lkIjoiZGlyMSJ9..QVUtMuICdvyijtJo.NfavxxmHTHqPO5IRyCKslPQqlTc7oZL5-BsIXv11cEImkLsCnQ.EFsQJ_9JGnIB-dSaG1nkAg
+--- more_headers eval
+qq{Authorization: Bearer $::plain_token}
 --- response_headers
 X-Jwt-Claim-Sub: plain-user
 --- error_code: 200
+--- log_level: info
+--- no_error_log
+JWKS produced zero usable keys
 
 === encrypted: key request with a variable uri
 --- http_config
@@ -1232,8 +1242,8 @@ location = /jwe.jwks {
 }
 --- request
 GET /
---- more_headers
-Authorization: Bearer eyJhbGciOiJkaXIiLCJlbmMiOiJBMjU2R0NNIiwia2lkIjoiZGlyMSJ9..QVUtMuICdvyijtJo.NfavxxmHTHqPO5IRyCKslPQqlTc7oZL5-BsIXv11cEImkLsCnQ.EFsQJ_9JGnIB-dSaG1nkAg
+--- more_headers eval
+qq{Authorization: Bearer $::plain_token}
 --- response_headers
 X-Jwt-Claim-Sub: plain-user
 --- error_code: 200
@@ -1260,55 +1270,6 @@ GET /
 JWKS produced zero usable keys
 --- error_code: 200
 
-=== encrypted: cached key request does not report a missing verification key
---- http_config
-include $TEST_NGINX_CONF_DIR/authorized_server.conf;
---- config
-location / {
-  auth_jwt "";
-  auth_jwt_type encrypted;
-  auth_jwt_key_request /jwe.jwks;
-  auth_jwt_key_cache 10s;
-  include $TEST_NGINX_CONF_DIR/authorized_proxy.conf;
-}
-location = /jwe.jwks {
-  internal;
-  alias $TEST_NGINX_DATA_DIR/jwe/jwe.jwks;
-}
---- request
-GET /
---- more_headers
-Authorization: Bearer eyJhbGciOiJkaXIiLCJlbmMiOiJBMjU2R0NNIiwia2lkIjoiZGlyMSJ9..QVUtMuICdvyijtJo.NfavxxmHTHqPO5IRyCKslPQqlTc7oZL5-BsIXv11cEImkLsCnQ.EFsQJ_9JGnIB-dSaG1nkAg
---- response_headers
-X-Jwt-Claim-Sub: plain-user
---- error_code: 200
---- log_level: info
---- no_error_log
-JWKS produced zero usable keys
-
-=== encrypted: loading a decryption-only key file does not report a missing verification key
---- http_config
-include $TEST_NGINX_CONF_DIR/authorized_server.conf;
---- config
-location / {
-  auth_jwt "";
-  auth_jwt_type encrypted;
-  auth_jwt_key_file $TEST_NGINX_DATA_DIR/jwe/jwe.jwks;
-  include $TEST_NGINX_CONF_DIR/authorized_proxy.conf;
-}
---- request
-GET /
---- more_headers
-Authorization: Bearer eyJhbGciOiJkaXIiLCJlbmMiOiJBMjU2R0NNIiwia2lkIjoiZGlyMSJ9..8oT9UxybKWn2lWoL.RTeC4F6YxoVPVFwRdJa8EF7RfIFSMD33ljFyXK_6jrb4HVSgNMHcogwZ5MaZkRR6nF0M8XNd2VB9eIDgL3u6tLLlUJSQJEEHesL-WHZf-iJfw7ZA0AsHcJwr9AgJAVe8HNmT2ejAy5qb5YbvzLVr4lfirT4ft4cGoZ5dWomHRx8.aXZFmc9ebVkejav1Z6bubg
---- response_headers
-X-Jwt-Claim-Iss: https://jwe.issuer.example.com
-X-Jwt-Claim-Sub: dir
-X-Jwt-Claim-Aud: jwe.audience.example.com
-X-Jwt-Claim-Email: dir@example.com
---- error_code: 200
---- no_error_log
-JWKS produced zero usable keys
-
 === encrypted: keys without "use" but with a JWE "alg" do not report a missing verification key
 --- http_config
 include $TEST_NGINX_CONF_DIR/authorized_server.conf;
@@ -1321,8 +1282,8 @@ location / {
 }
 --- request
 GET /
---- more_headers
-Authorization: Bearer eyJhbGciOiJkaXIiLCJlbmMiOiJBMjU2R0NNIiwia2lkIjoiZGlyMSJ9..QVUtMuICdvyijtJo.NfavxxmHTHqPO5IRyCKslPQqlTc7oZL5-BsIXv11cEImkLsCnQ.EFsQJ_9JGnIB-dSaG1nkAg
+--- more_headers eval
+qq{Authorization: Bearer $::plain_token}
 --- response_headers
 X-Jwt-Claim-Sub: plain-user
 --- error_code: 200
@@ -1341,8 +1302,8 @@ location / {
 }
 --- request
 GET /
---- more_headers
-Authorization: Bearer eyJhbGciOiJkaXIiLCJlbmMiOiJBMjU2R0NNIiwia2lkIjoiZGlyMSJ9..QVUtMuICdvyijtJo.NfavxxmHTHqPO5IRyCKslPQqlTc7oZL5-BsIXv11cEImkLsCnQ.EFsQJ_9JGnIB-dSaG1nkAg
+--- more_headers eval
+qq{Authorization: Bearer $::plain_token}
 --- response_headers
 X-Jwt-Claim-Sub: plain-user
 --- error_code: 200
@@ -1397,8 +1358,8 @@ location / {
 }
 --- request
 GET /
---- more_headers
-Authorization: Bearer eyJhbGciOiJkaXIiLCJlbmMiOiJBMjU2R0NNIiwia2lkIjoiZGlyMSJ9..QVUtMuICdvyijtJo.NfavxxmHTHqPO5IRyCKslPQqlTc7oZL5-BsIXv11cEImkLsCnQ.EFsQJ_9JGnIB-dSaG1nkAg
+--- more_headers eval
+qq{Authorization: Bearer $::plain_token}
 --- error_code: 401
 --- log_level: info
 --- error_log: rejected due to without decryption key
@@ -1416,8 +1377,8 @@ location / {
 }
 --- request
 GET /
---- more_headers
-Authorization: Bearer eyJhbGciOiJSU0EtT0FFUCIsImVuYyI6IkEyNTZHQ00iLCJraWQiOiJyc2ExIiwiY3R5IjoiSldUIn0.PvO9zZ6cfV2fBrHPcGadproKaD_SvYMLc84jwIIzeCt9D35oDwtGK4OGjd1RE462NmDluomDnDn1L-lpfZh8_HeHca9mXatVqc9v0eq822Y7xtg88TTwoEMsfqjEfAiZTadEiK0mhn_yYMSIZ0K-zF5Zmgn_WEmpoC1gx4hjsp0kSo9s6lbyaux0n_RzM0cXYCoUsoZ_l9vkjIn1d70nClo_ymNYDveW9AkgR0AUrwM1sQGbGejNw2agDDL932wj3TmubIylbUvXAIASSv8_d1ONcYfL8HgFWlo2uzpzQinz4jUUUHaGn_EarRpL5WMFmINjQzAGv2aNkqgYDu7NNQ.sJnRCEsoyXmxYULJ.4jMkRy-f4h08t1aNfmrOrpkyF196v1g6b8SRyS6ArftP9Hg69Tn6uLxowvnKnrYeufvpTrV3mmJZWWSSXAcyAeiLSGNUJzEtnLoU-47czyPU4biAq1-Axz3CBeukja5HNKPT6rIub6czzqsXp9a2OVspIRrCgfGmdY9WHgLh-uHhvf2N7t0Kkm_yehM4PbLAEbqtoyQ0Bc4cLl4DLTCcjxwypimkq7f5Z_0MIGTk3hALKkCwxir5tQ.ZTOLPsI1n39-7YTSGQqKdQ
+--- more_headers eval
+qq{Authorization: Bearer $::nested_none_token}
 --- response_headers
 X-Jwt-Claim-Sub:
 --- error_code: 401
@@ -1437,8 +1398,8 @@ location / {
 }
 --- request
 GET /
---- more_headers
-Authorization: Bearer eyJhbGciOiJSU0EtT0FFUCIsImVuYyI6IkEyNTZHQ00iLCJraWQiOiJyc2ExIiwiY3R5IjoiSldUIn0.PvO9zZ6cfV2fBrHPcGadproKaD_SvYMLc84jwIIzeCt9D35oDwtGK4OGjd1RE462NmDluomDnDn1L-lpfZh8_HeHca9mXatVqc9v0eq822Y7xtg88TTwoEMsfqjEfAiZTadEiK0mhn_yYMSIZ0K-zF5Zmgn_WEmpoC1gx4hjsp0kSo9s6lbyaux0n_RzM0cXYCoUsoZ_l9vkjIn1d70nClo_ymNYDveW9AkgR0AUrwM1sQGbGejNw2agDDL932wj3TmubIylbUvXAIASSv8_d1ONcYfL8HgFWlo2uzpzQinz4jUUUHaGn_EarRpL5WMFmINjQzAGv2aNkqgYDu7NNQ.sJnRCEsoyXmxYULJ.4jMkRy-f4h08t1aNfmrOrpkyF196v1g6b8SRyS6ArftP9Hg69Tn6uLxowvnKnrYeufvpTrV3mmJZWWSSXAcyAeiLSGNUJzEtnLoU-47czyPU4biAq1-Axz3CBeukja5HNKPT6rIub6czzqsXp9a2OVspIRrCgfGmdY9WHgLh-uHhvf2N7t0Kkm_yehM4PbLAEbqtoyQ0Bc4cLl4DLTCcjxwypimkq7f5Z_0MIGTk3hALKkCwxir5tQ.ZTOLPsI1n39-7YTSGQqKdQ
+--- more_headers eval
+qq{Authorization: Bearer $::nested_none_token}
 --- response_headers
 X-Jwt-Claim-Sub:
 --- error_code: 401
@@ -1452,6 +1413,24 @@ location / {
   auth_jwt "";
   auth_jwt_type nested;
   auth_jwt_validate_sig off;
+  auth_jwt_key_file $TEST_NGINX_DATA_DIR/jwe/jwe.jwks;
+  include $TEST_NGINX_CONF_DIR/authorized_proxy.conf;
+}
+--- request
+GET /
+--- more_headers
+Authorization: Bearer eyJhbGciOiJkaXIiLCJlbmMiOiJBMjU2R0NNIiwia2lkIjoiZGlyMSIsImN0eSI6IkpXVCJ9..XmeXOCB6xutbOa8a.mewcQYCD76fcAK6sMp4sUrLFgwzZAVNNAyJ-JNBqF-nkF3mLtJoJv3VnGZzRogFIfnfi8UslU1KYja7bU5gJnhXY7Urx-342WVfC6tJ_75u0P0RWhoNP3FUbzFeOTnNKqPkHdjUSnQ5sBQaTQMZOmYJYEMNZtpprytWwZGxTPFKyxaLLazBbPmPBfwbRjBJ-rAXSDf4.wVlyywHzjlDFE6aZbqZijw
+--- error_code: 200
+--- error_log: does not verify the signature of the inner token
+
+=== nested: inherited validate_sig off is reported
+--- http_config
+include $TEST_NGINX_CONF_DIR/authorized_server.conf;
+--- config
+auth_jwt_validate_sig off;
+location / {
+  auth_jwt "";
+  auth_jwt_type nested;
   auth_jwt_key_file $TEST_NGINX_DATA_DIR/jwe/jwe.jwks;
   include $TEST_NGINX_CONF_DIR/authorized_proxy.conf;
 }
@@ -1484,7 +1463,7 @@ location / {
 [
   "",
   "",
-  "Authorization: Bearer eyJhbGciOiJkaXIiLCJlbmMiOiJBMjU2R0NNIiwia2lkIjoiZGlyMSJ9..QVUtMuICdvyijtJo.NfavxxmHTHqPO5IRyCKslPQqlTc7oZL5-BsIXv11cEImkLsCnQ.EFsQJ_9JGnIB-dSaG1nkAg"
+  "Authorization: Bearer $::plain_token"
 ]
 --- error_code eval
 [
