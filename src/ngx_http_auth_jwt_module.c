@@ -2790,15 +2790,34 @@ ngx_http_auth_jwt_key_gen_use(ngx_http_request_t *r,
 }
 
 /*
- * Only the cached generations tell whether the issuer has published the kid:
- * a same-kid key from an uncached source must not suppress the refresh.
+ * Decryption keys belong to this recipient, so a loaded key from any source
+ * settles the kid.  For verification keys only the cached generations tell
+ * whether the issuer has published it: a same-kid key from an uncached source
+ * must not suppress the refresh.
  */
 static ngx_flag_t
-ngx_http_auth_jwt_gens_has_kid(const ngx_http_auth_jwt_ctx_t *ctx,
+ngx_http_auth_jwt_has_kid(const ngx_http_auth_jwt_ctx_t *ctx,
     const ngx_str_t *kid, ngx_flag_t enc)
 {
-    ngx_uint_t g;
+    ngx_uint_t i;
+    nxe_jwx_jwks_t **jwks;
     ngx_http_auth_jwt_key_gen_t **gens;
+
+    if (enc) {
+        if (ctx->keys == NULL || ctx->keys->enc == NULL) {
+            return 0;
+        }
+
+        jwks = ctx->keys->enc->elts;
+
+        for (i = 0; i < ctx->keys->enc->nelts; i++) {
+            if (nxe_jwx_jwks_has_kid(jwks[i], kid)) {
+                return 1;
+            }
+        }
+
+        return 0;
+    }
 
     if (ctx->gens == NULL) {
         return 0;
@@ -2806,8 +2825,8 @@ ngx_http_auth_jwt_gens_has_kid(const ngx_http_auth_jwt_ctx_t *ctx,
 
     gens = ctx->gens->elts;
 
-    for (g = 0; g < ctx->gens->nelts; g++) {
-        if (nxe_jwx_jwks_has_kid(enc ? gens[g]->enc : gens[g]->sig, kid)) {
+    for (i = 0; i < ctx->gens->nelts; i++) {
+        if (nxe_jwx_jwks_has_kid(gens[i]->sig, kid)) {
             return 1;
         }
     }
@@ -3866,7 +3885,8 @@ ngx_http_auth_jwt_jwe_kid(ngx_http_request_t *r,
 
 /*
  * The issuer may have rotated keys: fetch them again, once per request, when
- * no cached verification (enc = 0) or decryption (enc = 1) key has the kid.
+ * no cached verification (enc = 0) or loaded decryption (enc = 1) key has the
+ * kid.
  * NGX_OK means that the request can go on with the keys it now holds.
  */
 static ngx_int_t
@@ -3881,12 +3901,10 @@ ngx_http_auth_jwt_refresh_on_miss(ngx_http_request_t *r,
 
     if (!cf->key_cache.refresh_on_miss || cf->key_cache.time <= 0
         || ctx->refreshed || kid == NULL || kid->len == 0
-        || ngx_http_auth_jwt_gens_has_kid(ctx, kid, enc))
+        || ngx_http_auth_jwt_has_kid(ctx, kid, enc))
     {
         return NGX_OK;
     }
-
-    ctx->refreshed = 1;
 
     if (cf->key.requests != NULL) {
         kr = cf->key.requests->elts;
@@ -3903,6 +3921,8 @@ ngx_http_auth_jwt_refresh_on_miss(ngx_http_request_t *r,
     if (!due) {
         return NGX_OK;
     }
+
+    ctx->refreshed = 1;
 
     rc = ngx_http_auth_jwt_load_keys(r, cf, ctx, 1);
 
