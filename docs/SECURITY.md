@@ -205,7 +205,6 @@ A revocation list with `reload=` is monitored by each worker independently.
 
 ## Known Limitations
 
-- **JWE and key refetch**: `refresh_on_miss` of `auth_jwt_key_cache` does not refetch decryption keys. It does not work for `encrypted`, and for `nested` it applies only to the `kid` of the inner JWS signature verification key.
 - **Cost of loading decryption keys**: a variable `auth_jwt_key_file` and an uncached `auth_jwt_key_request` load, parse and check the private keys on every request, even for unauthenticated tokens. Use a static `auth_jwt_key_file` or [auth_jwt_key_cache](DIRECTIVES.md#auth_jwt_key_cache), and limit the request rate with `limit_req` as needed.
 - **Nested subrequest key fetching**: `auth_jwt_key_request` cannot be used when the module runs inside a subrequest. Use `auth_jwt_phase preaccess` or `auth_jwt_key_file` in these scenarios.
 

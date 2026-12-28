@@ -109,7 +109,6 @@ A request is rejected with 401 when the token type does not match the directive 
 
 Limitations:
 
-- `refresh_on_miss` of `auth_jwt_key_cache` does not refetch decryption keys. It does not work for `encrypted`, and for `nested` it applies only to the `kid` of the inner JWS signature verification key
 - The JWE `zip` (compression) header is not supported
 - For `nested`, [auth_jwt_revocation_list_kid](#auth_jwt_revocation_list_kid) checks only the `kid` of the inner JWS. To revoke a decryption key, remove it from the JWKS
 - `encrypted` and `nested` open the token after the keys are obtained, so `$jwt_header_<name>` is empty while keys are being fetched. Using `$jwt_header_kid` in a key request URI or a key file path does not work
@@ -237,12 +236,13 @@ Keeps keys obtained by `auth_jwt_key_request` in the worker process for `time`.
 - Each cache entry must return the same key set to every request that uses it; for an endpoint that selects keys by request header or host, use `auth_jwt_key_request` with a variable URI or set `auth_jwt_key_cache 0` in that location
 
 With `refresh_on_miss`, when the token's `kid` is not empty and matches none of the cached keys, the keys are fetched again before expiry and the token is validated with the new keys.
+The `kid` of a JWS is matched against the verification keys and the `kid` of a JWE against the decryption keys (`nested` matches both).
 This avoids rejecting tokens with a new `kid` until expiry right after an IdP key rotation.
 
 - At most one refetch per request
 - To keep tokens with unknown `kid` from amplifying load on the IdP, a worker does not refetch a cache entry within 1 second of that entry's last fetch (the limit applies per `auth_jwt_key_request` entry, so several entries may be refetched by one request)
 - Tokens with an empty `kid` do not trigger a refetch
-- The refetch is triggered by the `kid` of a token whose signature has not been verified yet; the 1 second limit above bounds the load
+- The refetch is triggered by the `kid` of a token before its signature is verified or it is decrypted; the 1 second limit above bounds the load
 - Only cached `auth_jwt_key_request` keys are refetched; `auth_jwt_key_file` and `auth_jwt_key_request` with a variable URI are not reloaded
 
 ```nginx
