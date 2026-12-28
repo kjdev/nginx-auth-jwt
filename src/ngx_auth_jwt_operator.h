@@ -41,6 +41,6 @@ ngx_int_t ngx_auth_jwt_operator_validate(char *op,
 #else
     void *regex,
 #endif
-    ngx_pool_t *pool, ngx_log_t *log);
+    ngx_flag_t hidden, ngx_pool_t *pool, ngx_log_t *log);
 
 #endif /* NGX_AUTH_JWT_OPERATOR_H */

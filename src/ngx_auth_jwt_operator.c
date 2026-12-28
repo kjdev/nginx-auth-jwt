@@ -181,7 +181,7 @@ ngx_auth_jwt_op_negate(ngx_int_t rc)
 #if (NGX_PCRE)
 static ngx_int_t
 ngx_auth_jwt_op_match(nxe_json_t *input, nxe_json_t *requirement,
-    ngx_regex_t *regex, ngx_pool_t *pool, ngx_log_t *log)
+    ngx_regex_t *regex, ngx_flag_t hidden, ngx_pool_t *pool, ngx_log_t *log)
 {
     ngx_str_t subject;
     ngx_int_t rc;
@@ -266,6 +266,10 @@ ngx_auth_jwt_op_match(nxe_json_t *input, nxe_json_t *requirement,
         rgc.err.len = NGX_MAX_CONF_ERRSTR;
 
         if (ngx_regex_compile(&rgc) != NGX_OK) {
+            /* the PCRE message quotes the pattern */
+            if (hidden) {
+                ngx_str_set(&rgc.err, "(hidden)");
+            }
             ngx_log_error(NGX_LOG_ERR, log, 0,
                           "auth_jwt: regex compile failed: %V", &rgc.err);
             return NGX_ERROR;
@@ -350,7 +354,7 @@ ngx_auth_jwt_operator_validate(char *op,
 #else
     void *regex,
 #endif
-    ngx_pool_t *pool, ngx_log_t *log)
+    ngx_flag_t hidden, ngx_pool_t *pool, ngx_log_t *log)
 {
     ngx_flag_t negate = 0;
     char *name;
@@ -399,7 +403,8 @@ ngx_auth_jwt_operator_validate(char *op,
         rc = ngx_auth_jwt_op_in(input, requirement);
 #if (NGX_PCRE)
     } else if (ngx_strcmp(name, NGX_AUTH_JWT_OPERATOR_MATCH) == 0) {
-        rc = ngx_auth_jwt_op_match(input, requirement, regex, pool, log);
+        rc = ngx_auth_jwt_op_match(input, requirement, regex, hidden, pool,
+                                   log);
 #endif
     } else {
         return NGX_ERROR;

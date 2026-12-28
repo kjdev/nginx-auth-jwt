@@ -3414,6 +3414,7 @@ ngx_http_auth_jwt_validate_requirement(ngx_http_request_t *r,
     const ngx_str_t **algorithm,
     const auth_jwt_get_json jwt_get_json)
 {
+    ngx_flag_t hidden;
     ngx_uint_t i;
     ngx_http_auth_jwt_requirement_t *requirement;
     const char *requirement_type;
@@ -3521,10 +3522,16 @@ ngx_http_auth_jwt_validate_requirement(ngx_http_request_t *r,
             }
         }
 
+        /* a variable operand may carry claim values */
+        hidden = ngx_http_auth_jwt_is_confidential(cf)
+                 && requirement[i].value->lengths != NULL;
+
         if (!json) {
             expected_json = nxe_json_from_string(&value);
         } else {
-            expected_json = nxe_json_parse_untrusted(&value, r->pool);
+            /* parse errors quote the input */
+            expected_json = nxe_json_parse_untrusted(
+                &value, hidden ? NULL : r->pool);
         }
         if (expected_json == NULL) {
             ngx_log_error(NGX_LOG_ERR, r->connection->log, 0,
@@ -3584,8 +3591,12 @@ ngx_http_auth_jwt_validate_requirement(ngx_http_request_t *r,
             if (ngx_auth_jwt_operator_validate(
                     requirement[i].operator, jwt_value_json,
                     expected_json, regex,
-                    r->pool, r->connection->log) != NGX_OK)
+                    hidden, r->pool, r->connection->log) != NGX_OK)
             {
+                if (hidden) {
+                    ngx_str_set(&value, "(hidden)");
+                }
+
                 ngx_log_error(NGX_LOG_INFO, r->connection->log, 0,
                               "auth_jwt: rejected due to %s %s requirement"
                               ": \"%s\" is not \"%s\" \"%V\"",
