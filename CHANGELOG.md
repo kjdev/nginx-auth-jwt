@@ -12,7 +12,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   - `nested` decrypts a JWE whose plaintext is a JWS, then verifies the inner signature as usual
   - Key management algorithms: A128KW, A192KW, A256KW, A128GCMKW, A192GCMKW, A256GCMKW, dir, RSA-OAEP, RSA-OAEP-256, RSA-OAEP-384, RSA-OAEP-512. Content encryption: A128GCM, A192GCM, A256GCM, A128CBC-HS256, A192CBC-HS384, A256CBC-HS512
   - Decryption keys are RSA private keys and `oct` keys with `alg` in the JWKS given to `auth_jwt_key_file` or `auth_jwt_key_request`. The `keyval` format cannot be used
-  - `refresh_on_miss` of `auth_jwt_key_cache` also refetches the keys when the `kid` of a JWE matches no loaded decryption key
+  - `refresh_on_miss` of `auth_jwt_key_cache` also refetches the keys when the `kid` of a JWE matches no loaded decryption key, or when it matches but the token cannot be decrypted
   - The presence of decryption keys is not checked at configuration load; a request is rejected with 401 if none is obtained
   - For `encrypted` and `nested`, claim values and expected values given by variables are not written to the logs for requirement mismatches, revoked `sub` or expired tokens
   - `auth_jwt_key_cache` treats a response without the keys used by the type of the location as a failed fetch
