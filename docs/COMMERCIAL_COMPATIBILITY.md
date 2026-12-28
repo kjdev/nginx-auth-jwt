@@ -23,18 +23,13 @@ The following directives are compatible with the commercial nginx Plus module:
 | `auth_jwt_key_request` | `auth_jwt_key_request` | Compatible; additionally supports `keyval` format |
 | `auth_jwt_leeway` | `auth_jwt_leeway` | Fully compatible |
 | `auth_jwt_require` | `auth_jwt_require` | Fully compatible including `error=` parameter |
+| `auth_jwt_type` | `auth_jwt_type` | Supports `signed`, `encrypted` and `nested`; decryption keys are specified with `auth_jwt_key_file` / `auth_jwt_key_request` (the `keyval` format cannot be used for decryption). `oct` decryption keys require `alg` |
 
 ### Partially Compatible Directives
 
 | Commercial Directive | This Module | Notes |
 |---|---|---|
 | `auth_jwt_key_cache` | `auth_jwt_key_cache` | Same syntax including `refresh_on_miss`; applies only to `auth_jwt_key_request` with a fixed URI (`auth_jwt_key_file` is not cached: a static path is read once at configuration load, and a path with variables is read on every request); `refresh_on_miss` refetches at most once per second per cache entry per worker |
-
-### Not Supported Directives
-
-| Commercial Directive | Status | Notes |
-|---|---|---|
-| `auth_jwt_type` | Not supported | The commercial module supports `signed`, `encrypted`, `nested`. This module supports `signed` JWS tokens only |
 
 ### Embedded Variables
 
@@ -44,6 +39,7 @@ The following embedded variables are compatible:
 |---|---|---|
 | `$jwt_header_<name>` | `$jwt_header_<name>` | Fully compatible |
 | `$jwt_claim_<name>` | `$jwt_claim_<name>` | Fully compatible |
+| `$jwt_payload` | `$jwt_payload` | Compatible |
 
 This module provides the following additional variable not present in the commercial module:
 
@@ -150,11 +146,8 @@ server {
 }
 ```
 
-If the commercial configuration uses `auth_jwt_type`, the equivalent behavior in this module is:
-
-- `auth_jwt_type signed` — default behavior, no change needed
-- `auth_jwt_type encrypted` — not supported; JWE is not implemented
-- `auth_jwt_type nested` — not supported as a type directive; use `auth_jwt_allow_nested` for nested claim access
+`auth_jwt_type` of the commercial configuration (`signed`, `encrypted`, `nested`) can be used as is.
+Use `auth_jwt_allow_nested` separately for nested claim access.
 
 ## Related Documentation
 

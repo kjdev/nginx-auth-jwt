@@ -75,6 +75,10 @@ server {
 
 **Note:** Always mark JWKS fetch locations as `internal` to prevent direct external access.
 
+When the key response contains JWE decryption keys (RSA private keys or `oct` keys), `proxy_cache` writes them unencrypted to the disk cache.
+In that case, use `auth_jwt_key_cache` (which keeps the keys in worker memory, for fixed URIs) instead of `proxy_cache`.
+If you do use `proxy_cache`, put `proxy_cache_path` in a directory readable only by the nginx worker (on tmpfs if possible) and exclude it from backups.
+
 ### Protect Key Files
 
 Ensure key files are readable only by the nginx worker process:
@@ -190,8 +194,19 @@ A revocation list with `reload=` is monitored by each worker independently.
 - Update the file by writing a temporary file and calling `rename`. The modification time has one-second granularity, and an overwrite within the same second and with the same size is not detected.
 - Reloading is synchronous, so a worker is blocked while a large file is parsed (limit: 1 MiB).
 
+## JWE Handling
+
+- `auth_jwt_type encrypted` does not verify a signature. Successful decryption does not authenticate the sender: with RSA-OAEP anyone holding the public key can create a token with arbitrary claims, so use `nested` when the issuer must be authenticated
+- With `auth_jwt_type nested`, turning [auth_jwt_validate_sig](DIRECTIVES.md#auth_jwt_validate_sig) `off` lets anyone holding the public encryption key forge tokens
+- Decryption keys are RSA private keys or `oct` keys with `alg`, and may be placed in the same file as signature verification keys. Because they contain private key material, restrict their permissions as described in [Protect Key Files](#protect-key-files)
+- Reasons for a decryption failure (key mismatch, tampering, unsupported algorithm, and so on) are not distinguished to the client; all of them result in 401
+- RSA1_5, ECDH-ES and PBES2 are not supported. PKCS#1 v1.5 key decryption is not accepted, so there is no Bleichenbacher-style attack surface
+- For `encrypted` and `nested`, claim values are not written to the logs for requirement mismatches, revoked `sub` or expired tokens. This does not cover the `kid` of the revocation list or debug level logs (the token string)
+
 ## Known Limitations
 
+- **JWE and key refetch**: `refresh_on_miss` of `auth_jwt_key_cache` does not refetch decryption keys. It does not work for `encrypted`, and for `nested` it applies only to the `kid` of the inner JWS signature verification key.
+- **Cost of loading decryption keys**: a variable `auth_jwt_key_file` and an uncached `auth_jwt_key_request` load, parse and check the private keys on every request, even for unauthenticated tokens. Use a static `auth_jwt_key_file` or [auth_jwt_key_cache](DIRECTIVES.md#auth_jwt_key_cache), and limit the request rate with `limit_req` as needed.
 - **Nested subrequest key fetching**: `auth_jwt_key_request` cannot be used when the module runs inside a subrequest. Use `auth_jwt_phase preaccess` or `auth_jwt_key_file` in these scenarios.
 
 ## Related Documentation

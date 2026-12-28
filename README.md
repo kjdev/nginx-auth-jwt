@@ -12,6 +12,7 @@ The module supports [JSON Web Signature](https://datatracker.ietf.org/doc/html/r
 - Validate JWT tokens from the Authorization header or custom variables
 - Verify signatures using [JWKS](https://datatracker.ietf.org/doc/html/rfc7517#section-5) or key-value format keys (file or subrequest)
 - Support HMAC, RSA, RSA-PSS, ECDSA, and EdDSA algorithms
+- Support JWE (encrypted JWT) and nested JWT (`auth_jwt_type`)
 - Validate JWT claims with operators (eq, gt, ge, lt, le, in, any, match, and `!` negation prefix)
 - Validate [JOSE headers](https://datatracker.ietf.org/doc/html/rfc7515#section-4) with the same operators
 - Revocation lists for sub claims and kid headers
@@ -74,6 +75,7 @@ This module provides the following directives. See [DIRECTIVES.md](docs/DIRECTIV
 | Directive | Function |
 |---|---|
 | `auth_jwt` | Enable JWT validation with realm and optional token source |
+| `auth_jwt_type` | Specify the token type (signed / encrypted / nested) |
 | `auth_jwt_claim_set` | Set variable to a JWT claim value |
 | `auth_jwt_header_set` | Set variable to a JOSE header value |
 | `auth_jwt_key_file` | Specify key file for signature verification (JWKS or keyval) |
@@ -98,6 +100,7 @@ This module provides the following nginx variables. See [DIRECTIVES.md](docs/DIR
 | `$jwt_header_<name>` | Value of a specified JOSE header |
 | `$jwt_claim_<name>` | Value of a specified JWT claim (arrays as comma-separated) |
 | `$jwt_claims` | All JWT claims as JSON |
+| `$jwt_payload` | Payload of the validated token (encrypted: decrypted JSON, nested: inner JWS) |
 | `$jwt_nowtime` | Current timestamp |
 
 ## Appendix

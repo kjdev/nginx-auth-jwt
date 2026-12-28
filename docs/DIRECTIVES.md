@@ -11,6 +11,7 @@ For complete configuration examples, see [EXAMPLES.md](EXAMPLES.md).
 | Directive | Context |
 |-----------|---------|
 | [auth_jwt](#auth_jwt) | http, server, location, limit_except |
+| [auth_jwt_type](#auth_jwt_type) | http, server, location, limit_except |
 | [auth_jwt_claim_set](#auth_jwt_claim_set) | http |
 | [auth_jwt_header_set](#auth_jwt_header_set) | http |
 | [auth_jwt_key_file](#auth_jwt_key_file) | http, server, location, limit_except |
@@ -45,6 +46,74 @@ auth_jwt "closed site" token=$cookie_auth_token;
 ```
 
 The special value `off` cancels the effect of the `auth_jwt` directive inherited from the previous configuration level.
+
+### auth_jwt_type
+
+```text
+Syntax:  auth_jwt_type signed | encrypted | nested;
+Default: auth_jwt_type signed;
+Context: http, server, location, limit_except
+```
+
+Specifies the type of the token to validate.
+
+- `signed` — JWS (signed JWT). The signature is verified
+- `encrypted` — JWE (encrypted JWT). The decrypted plaintext is used as the JWT claims
+- `nested` — a JWT whose JWE plaintext is a JWS. After decryption, the inner JWS signature is verified
+
+For `encrypted` and `nested`, decryption keys are specified with [auth_jwt_key_file](#auth_jwt_key_file) or [auth_jwt_key_request](#auth_jwt_key_request).
+The same directives are shared with signature verification, and the following JWKS keys are used for decryption:
+
+- RSA private keys (JWKs that contain `d`)
+- `oct` keys (`alg` is required)
+
+Set the `alg` of an `oct` key to the key management algorithm it is used with (such as `dir` or `A256KW`).
+A key used with `dir` can instead be limited to one content encryption algorithm by setting `alg` to that `enc` value (such as `A256GCM`).
+An `oct` key without `alg` is not used for decryption.
+A warning is logged when keys are loaded if an `oct` key with `use` set to `enc` has no `alg`.
+
+EC / OKP keys are not used for decryption.
+The following keys are not used for decryption either:
+
+- Keys with a `use` other than `enc`
+- Keys with a `key_ops` that contains neither `decrypt` nor `unwrapKey`
+- RSA keys with an `alg` other than `RSA-OAEP`, `RSA-OAEP-256`, `RSA-OAEP-384` or `RSA-OAEP-512`
+
+The `keyval` format cannot be used for decryption.
+The presence of decryption keys is not checked when the configuration is loaded.
+A request is rejected with 401 if no decryption key is obtained.
+
+```nginx
+location / {
+    auth_jwt "closed site";
+    auth_jwt_type encrypted;
+    auth_jwt_key_file /etc/nginx/jwe.jwks;
+}
+```
+
+Behavior of `encrypted`:
+
+- No signature is verified. The JWE authentication tag detects tampering but does not authenticate the sender (see [SECURITY](SECURITY.md#jwe-handling))
+- A nested JWT, marked by the `cty` header `JWT` or `application/jwt` (case-insensitive), is rejected
+- `$jwt_header_<name>` returns the JWE protected header, and `$jwt_claim_<name>` returns the decrypted claims
+- `$jwt_payload` returns the decrypted JSON with CR and LF replaced by spaces
+
+Behavior of `nested`:
+
+- The inner JWS extracted after decryption is verified with the signature verification keys (skipped when [auth_jwt_validate_sig](#auth_jwt_validate_sig) is `off`)
+- A decrypted plaintext containing any byte other than `A-Z`, `a-z`, `0-9`, `-`, `_` and `.` (including `=` padding and line breaks) is rejected
+- `$jwt_header_<name>` returns the header of the inner JWS
+- Decryption keys and signature verification keys may be placed in the same JWKS
+
+A request is rejected with 401 when the token type does not match the directive (for example, a JWE presented to a `signed` location).
+
+Limitations:
+
+- `refresh_on_miss` of `auth_jwt_key_cache` does not refetch decryption keys. It does not work for `encrypted`, and for `nested` it applies only to the `kid` of the inner JWS signature verification key
+- The JWE `zip` (compression) header is not supported
+- For `nested`, [auth_jwt_revocation_list_kid](#auth_jwt_revocation_list_kid) checks only the `kid` of the inner JWS. To revoke a decryption key, remove it from the JWKS
+- `encrypted` and `nested` open the token after the keys are obtained, so `$jwt_header_<name>` is empty while keys are being fetched. Using `$jwt_header_kid` in a key request URI or a key file path does not work
+- At most 4 RSA-OAEP private key operations are run per request for each key file or key request response. With 5 or more eligible keys, give each a unique `kid` and have tokens specify it
 
 ### auth_jwt_claim_set
 
@@ -84,6 +153,18 @@ Specify `jwks` (default) or `keyval` as the file format:
 
 - `jwks` — [JSON Web Key Set](https://datatracker.ietf.org/doc/html/rfc7517#section-5) format
 - `keyval` — JSON in key-value format (e.g., `{"kid": "-----BEGIN PUBLIC KEY-----\nxx.."}`). **Values are restricted to PEM public keys.** Use a JWKS `kty: "oct"` entry to supply HMAC secrets.
+
+The following JWKS keys are not used for signature verification (this also applies to keys fetched by [auth_jwt_key_request](#auth_jwt_key_request)):
+
+- Keys with a `use` other than `sig`
+- Keys with a `key_ops` that does not contain `verify`
+- Keys whose `alg` is a JWE key management or content encryption algorithm (such as `RSA-OAEP`, `dir` or `A256GCM`)
+- Keys whose `kid` or `alg` is present but empty or not a string
+
+Unused keys are not matched by `kid`.
+A JWKS with no key usable for verification or decryption fails to load (nginx does not start for an `auth_jwt_key_file` with a fixed path).
+
+RSA public keys are limited to a modulus of 2048 to 16384 bits and an odd public exponent that is at least 3, smaller than the modulus and at most 64 bits long (this also applies to the `keyval` format).
 
 Multiple `auth_jwt_key_file` directives can be specified on the same level:
 
@@ -147,7 +228,10 @@ Keeps keys obtained by `auth_jwt_key_request` in the worker process for `time`.
 - Only `auth_jwt_key_request` with a fixed URI is cached; a URI containing variables is not
 - `auth_jwt_key_file` is not affected (a static path is read once at configuration load)
 - If a fetch fails and the cached keys have not expired, the cached keys keep being used
-- A response other than 200, or one without any key, counts as a failed fetch
+- A response other than 200 is treated as a failed fetch
+- A response without any key used by the [auth_jwt_type](#auth_jwt_type) of the location (verification keys for `signed`, decryption keys for `encrypted`, either for `nested`) is also treated as a failed fetch
+- A response that lacks a kind of key (verification or decryption) which the unexpired cache holds is also treated as a failed fetch, even if the location does not use that kind (locations with different `auth_jwt_type` share the cache)
+- When the unexpired cache lacks a kind of key the location uses and `auth_jwt_key_file` does not supply it either, the keys are fetched again before expiry (not within 1 second of the last fetch of the entry; a `keyval` source is not refetched for missing decryption keys). If `nested` takes signature verification keys and decryption keys from separate cached `auth_jwt_key_request` entries, each is fetched every second, so put one kind in `auth_jwt_key_file` or both in one JWKS
 - If a fetch fails after expiry, the keys from that key source become unavailable; tokens verifiable with keys from other sources, such as `auth_jwt_key_file`, still validate
 - A compressed response is rejected before the freshness check, so the fallback to unexpired cached keys does not apply
 - Each cache entry must return the same key set to every request that uses it; for an endpoint that selects keys by request header or host, use `auth_jwt_key_request` with a variable URI or set `auth_jwt_key_cache 0` in that location
@@ -170,7 +254,7 @@ location / {
 ```
 
 Each worker keeps its own cache per entry and reuses the cached keys without fetching while they are fresh.
-The keys are fetched again when the entry expires or a `refresh_on_miss` refetch condition is met.
+The keys are fetched again when the entry expires, a needed kind of key is missing, or a `refresh_on_miss` refetch condition is met.
 When combined with `proxy_cache`:
 
 - A long `proxy_cache` validity makes the `refresh_on_miss` refetch receive the stale response too. Keep the `proxy_cache` validity at or below `auth_jwt_key_cache`
@@ -292,6 +376,8 @@ Specifies a file containing a list of JWT `kid` (Key ID) header values that deny
 
 `reload=` behaves the same as in [auth_jwt_revocation_list_sub](#auth_jwt_revocation_list_sub).
 
+The `kid` checked is that of the JWE for `encrypted` and that of the inner JWS for `nested`.
+
 File format:
 
 ```json
@@ -337,6 +423,9 @@ location / {
     auth_jwt_require  $valid_jwt_iss;
 }
 ```
+
+When a token passed signature verification or decryption, `$jwt_claim_<name>`, `$jwt_claims` and `$jwt_payload` remain readable even after `auth_jwt_require` rejects it (including in access logs and at the `error_page` target).
+Take care not to forward values of unauthorized requests upstream.
 
 To map separate `auth_jwt_require` directives onto distinct HTTP status codes, write each directive individually. A failure of `$valid_aud` returns 401; a failure of `$valid_scope` returns 403.
 
@@ -557,7 +646,12 @@ The module provides the following embedded variables:
 | `$jwt_header_<name>` | Returns the value of the specified [JOSE header](https://datatracker.ietf.org/doc/html/rfc7515#section-4) |
 | `$jwt_claim_<name>` | Returns the value of the specified [JWT claim](https://datatracker.ietf.org/doc/html/rfc7519#section-4). For arrays, elements are joined with commas |
 | `$jwt_claims` | Returns all JWT claims as a JSON string |
+| `$jwt_payload` | Returns the payload of a successfully validated token: the decrypted JSON (CR and LF replaced by spaces) for `encrypted`, the inner JWS (compact form) for `nested`, and empty for `signed` |
 | `$jwt_nowtime` | Returns the current Unix timestamp |
+
+`$jwt_header_<name>`, `$jwt_claim_<name>` and the variables defined by [auth_jwt_claim_set](#auth_jwt_claim_set) / [auth_jwt_header_set](#auth_jwt_header_set) are returned with CR and LF in the value replaced by spaces.
+
+`$jwt_header_<name>` is also readable before signature verification and after it fails, so treat it as an unverified value.
 
 ## Supported Algorithms
 
@@ -570,6 +664,15 @@ The module supports the following JWS algorithms:
 | RSA-PSS | PS256, PS384, PS512 |
 | ECDSA | ES256, ES384, ES512, ES256K |
 | EdDSA | EdDSA (Ed25519, Ed448) |
+
+When [auth_jwt_type](#auth_jwt_type) is `encrypted` or `nested`, the following JWE algorithms are supported.
+
+| Kind | Algorithms |
+|------|-----------|
+| Key management (`alg`) | A128KW, A192KW, A256KW, A128GCMKW, A192GCMKW, A256GCMKW, dir, RSA-OAEP, RSA-OAEP-256, RSA-OAEP-384, RSA-OAEP-512 |
+| Content encryption (`enc`) | A128GCM, A192GCM, A256GCM, A128CBC-HS256, A192CBC-HS384, A256CBC-HS512 |
+
+RSA1_5, ECDH-ES and PBES2 are not supported, as in the commercial module.
 
 ## Related Documentation
 
