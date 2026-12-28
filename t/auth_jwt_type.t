@@ -1421,7 +1421,46 @@ Authorization: Bearer eyJhbGciOiJSU0EtT0FFUCIsImVuYyI6IkEyNTZHQ00iLCJraWQiOiJyc2
 --- response_headers
 X-Jwt-Claim-Sub:
 --- error_code: 401
---- error_log: 'none' algorithm rejected
+--- error_log: rejected due to none algorithm
+
+=== nested: alg header requirement does not accept an unsigned inner token without signature validation
+--- http_config
+include $TEST_NGINX_CONF_DIR/authorized_server.conf;
+--- config
+location / {
+  auth_jwt "";
+  auth_jwt_type nested;
+  auth_jwt_validate_sig off;
+  auth_jwt_require_header alg !eq HS256;
+  auth_jwt_key_file $TEST_NGINX_DATA_DIR/jwe/jwe_nested.jwks;
+  include $TEST_NGINX_CONF_DIR/authorized_proxy.conf;
+}
+--- request
+GET /
+--- more_headers
+Authorization: Bearer eyJhbGciOiJSU0EtT0FFUCIsImVuYyI6IkEyNTZHQ00iLCJraWQiOiJyc2ExIiwiY3R5IjoiSldUIn0.PvO9zZ6cfV2fBrHPcGadproKaD_SvYMLc84jwIIzeCt9D35oDwtGK4OGjd1RE462NmDluomDnDn1L-lpfZh8_HeHca9mXatVqc9v0eq822Y7xtg88TTwoEMsfqjEfAiZTadEiK0mhn_yYMSIZ0K-zF5Zmgn_WEmpoC1gx4hjsp0kSo9s6lbyaux0n_RzM0cXYCoUsoZ_l9vkjIn1d70nClo_ymNYDveW9AkgR0AUrwM1sQGbGejNw2agDDL932wj3TmubIylbUvXAIASSv8_d1ONcYfL8HgFWlo2uzpzQinz4jUUUHaGn_EarRpL5WMFmINjQzAGv2aNkqgYDu7NNQ.sJnRCEsoyXmxYULJ.4jMkRy-f4h08t1aNfmrOrpkyF196v1g6b8SRyS6ArftP9Hg69Tn6uLxowvnKnrYeufvpTrV3mmJZWWSSXAcyAeiLSGNUJzEtnLoU-47czyPU4biAq1-Axz3CBeukja5HNKPT6rIub6czzqsXp9a2OVspIRrCgfGmdY9WHgLh-uHhvf2N7t0Kkm_yehM4PbLAEbqtoyQ0Bc4cLl4DLTCcjxwypimkq7f5Z_0MIGTk3hALKkCwxir5tQ.ZTOLPsI1n39-7YTSGQqKdQ
+--- response_headers
+X-Jwt-Claim-Sub:
+--- error_code: 401
+--- error_log: rejected due to none algorithm
+
+=== nested: validate_sig off is accepted with a warning
+--- http_config
+include $TEST_NGINX_CONF_DIR/authorized_server.conf;
+--- config
+location / {
+  auth_jwt "";
+  auth_jwt_type nested;
+  auth_jwt_validate_sig off;
+  auth_jwt_key_file $TEST_NGINX_DATA_DIR/jwe/jwe.jwks;
+  include $TEST_NGINX_CONF_DIR/authorized_proxy.conf;
+}
+--- request
+GET /
+--- more_headers
+Authorization: Bearer eyJhbGciOiJkaXIiLCJlbmMiOiJBMjU2R0NNIiwia2lkIjoiZGlyMSIsImN0eSI6IkpXVCJ9..XmeXOCB6xutbOa8a.mewcQYCD76fcAK6sMp4sUrLFgwzZAVNNAyJ-JNBqF-nkF3mLtJoJv3VnGZzRogFIfnfi8UslU1KYja7bU5gJnhXY7Urx-342WVfC6tJ_75u0P0RWhoNP3FUbzFeOTnNKqPkHdjUSnQ5sBQaTQMZOmYJYEMNZtpprytWwZGxTPFKyxaLLazBbPmPBfwbRjBJ-rAXSDf4.wVlyywHzjlDFE6aZbqZijw
+--- error_code: 200
+--- error_log: does not verify the signature of the inner token
 
 === limit_except: auth_jwt_type applies only to the limited methods
 --- http_config
