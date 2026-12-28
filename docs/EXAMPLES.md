@@ -111,6 +111,10 @@ location / {
 location = /jwks_uri {
     internal;
     proxy_pass https://idp.example.com/keys;
+    # Verify the IdP server certificate against the CA that issued it
+    proxy_ssl_verify              on;
+    proxy_ssl_trusted_certificate /etc/nginx/idp-ca.pem;
+    proxy_ssl_server_name         on;
 }
 ```
 

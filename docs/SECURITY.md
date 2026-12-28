@@ -69,6 +69,10 @@ server {
         proxy_cache       jwks_cache;
         proxy_cache_valid 200 1h;
         proxy_pass        https://idp.example.com/.well-known/jwks.json;
+        # Verify the IdP server certificate against the CA that issued it
+        proxy_ssl_verify              on;
+        proxy_ssl_trusted_certificate /etc/nginx/idp-ca.pem;
+        proxy_ssl_server_name         on;
     }
 }
 ```
@@ -105,7 +109,11 @@ Configure the upstream key server to return uncompressed responses, or suppress 
 ```nginx
 location = /jwks_uri {
     internal;
-    proxy_pass http://idp.example.com/keys;
+    proxy_pass https://idp.example.com/keys;
+    # Verify the IdP server certificate against the CA that issued it
+    proxy_ssl_verify              on;
+    proxy_ssl_trusted_certificate /etc/nginx/idp-ca.pem;
+    proxy_ssl_server_name         on;
     # Prevent compressed responses
     proxy_set_header Accept-Encoding "";
 }
@@ -201,7 +209,7 @@ A revocation list with `reload=` is monitored by each worker independently.
 - Decryption keys are RSA private keys or `oct` keys with `alg`, and may be placed in the same file as signature verification keys. Because they contain private key material, restrict their permissions as described in [Protect Key Files](#protect-key-files)
 - Reasons for a decryption failure (key mismatch, tampering, unsupported algorithm, and so on) are not distinguished to the client; all of them result in 401
 - RSA1_5, ECDH-ES and PBES2 are not supported. PKCS#1 v1.5 key decryption is not accepted, so there is no Bleichenbacher-style attack surface
-- For `encrypted` and `nested`, claim values are not written to the logs for requirement mismatches, revoked `sub` or expired tokens. This does not cover the `kid` of the revocation list or debug level logs (the token string)
+- For `encrypted` and `nested`, claim values are not written to the logs for requirement mismatches (including expected values given by variables), revoked `sub` or expired tokens. This does not cover the `kid` of the revocation list or debug level logs (the token string)
 
 ## Known Limitations
 

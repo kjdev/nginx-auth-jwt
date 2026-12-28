@@ -113,6 +113,8 @@ Limitations:
 
 - The JWE `zip` (compression) header is not supported
 - For `nested`, [auth_jwt_revocation_list_kid](#auth_jwt_revocation_list_kid) checks only the `kid` of the inner JWS. To revoke a decryption key, remove it from the JWKS
+  - A key removed from a fixed-path `auth_jwt_key_file` stays in use until nginx is reloaded. A path containing variables is read on every request
+  - Keys cached from `auth_jwt_key_request` are used until the cache entry expires or is fetched again. With `proxy_cache`, its validity period also applies
 - `encrypted` and `nested` open the token after the keys are obtained, so `$jwt_header_<name>` is empty while keys are being fetched. Using `$jwt_header_kid` in a key request URI or a key file path does not work
 - At most 4 RSA-OAEP private key operations are run per request for each key file or key request response. With 5 or more eligible keys, give each a unique `kid` and have tokens specify it
 
@@ -237,8 +239,10 @@ Keeps keys obtained by `auth_jwt_key_request` in the worker process for `time`.
 - A compressed response is rejected before the freshness check, so the fallback to unexpired cached keys does not apply
 - Each cache entry must return the same key set to every request that uses it; for an endpoint that selects keys by request header or host, use `auth_jwt_key_request` with a variable URI or set `auth_jwt_key_cache 0` in that location
 
-With `refresh_on_miss`, when the token's `kid` is not empty and matches none of the cached keys, the keys are fetched again before expiry and the token is validated with the new keys.
+With `refresh_on_miss`, when the token's `kid` is not empty and matches none of the keys it is compared with, the keys are fetched again before expiry and the token is validated with the new keys.
 The `kid` of a JWS is matched against the verification keys and the `kid` of a JWE against the decryption keys (`nested` matches both).
+Verification keys are compared with cached keys only.
+Decryption keys are compared with every loaded key, including those from `auth_jwt_key_file`.
 This avoids rejecting tokens with a new `kid` until expiry right after an IdP key rotation.
 
 - At most one refetch per request
@@ -427,6 +431,7 @@ location / {
 ```
 
 When a token passed signature verification or decryption, `$jwt_claim_<name>`, `$jwt_claims` and `$jwt_payload` remain readable even after `auth_jwt_require` rejects it (including in access logs and at the `error_page` target).
+If the target is a different location with `auth_jwt` enabled, they are replaced by the result of that location.
 Take care not to forward values of unauthorized requests upstream.
 
 To map separate `auth_jwt_require` directives onto distinct HTTP status codes, write each directive individually. A failure of `$valid_aud` returns 401; a failure of `$valid_scope` returns 403.
