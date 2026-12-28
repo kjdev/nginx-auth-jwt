@@ -2232,3 +2232,116 @@ Authorization: Bearer eyJhbGciOiJkaXIiLCJlbmMiOiJBMjU2R0NNIiwia2lkIjoiZ29uZSIsIm
 --- error_code: 200
 --- grep_error_log_out eval
 "http subrequest \"/static_enc.keyval?\"\nhttp subrequest \"/static_enc.keyval?\"\n"
+
+=== refresh_on_miss with an incompatible file key of the same kid: warm up
+--- http_config
+include $TEST_NGINX_CONF_DIR/authorized_server.conf;
+--- config
+location / {
+  auth_jwt "";
+  auth_jwt_type encrypted;
+  auth_jwt_key_file $TEST_NGINX_DATA_DIR/jwe/jwe_kw_dir1.jwks;
+  auth_jwt_key_request /same_kid_enc.jwks;
+  auth_jwt_key_cache 43s refresh_on_miss;
+  include $TEST_NGINX_CONF_DIR/authorized_proxy.conf;
+}
+location = /same_kid_enc.jwks {
+  internal;
+  if ($http_x_mode != new) { return 200 '{"keys":[{"kty":"oct","use":"enc","kid":"old","alg":"dir","k":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"}]}'; }
+  alias $TEST_NGINX_DATA_DIR/jwe/jwe.jwks;
+}
+--- log_level: debug
+--- grep_error_log eval: qr/http subrequest "[^"]+"|failed to decrypt jwe token/
+--- request
+GET /
+--- more_headers
+Authorization: Bearer eyJhbGciOiJkaXIiLCJlbmMiOiJBMjU2R0NNIiwia2lkIjoiZGlyMSJ9..QVUtMuICdvyijtJo.NfavxxmHTHqPO5IRyCKslPQqlTc7oZL5-BsIXv11cEImkLsCnQ.EFsQJ_9JGnIB-dSaG1nkAg
+--- wait: 1.2
+--- error_code: 401
+--- grep_error_log_out eval
+"http subrequest \"/same_kid_enc.jwks?\"\nfailed to decrypt jwe token\n"
+
+=== refresh_on_miss with an incompatible file key of the same kid: published key is fetched
+--- http_config
+include $TEST_NGINX_CONF_DIR/authorized_server.conf;
+--- config
+location / {
+  auth_jwt "";
+  auth_jwt_type encrypted;
+  auth_jwt_key_file $TEST_NGINX_DATA_DIR/jwe/jwe_kw_dir1.jwks;
+  auth_jwt_key_request /same_kid_enc.jwks;
+  auth_jwt_key_cache 43s refresh_on_miss;
+  include $TEST_NGINX_CONF_DIR/authorized_proxy.conf;
+}
+location = /same_kid_enc.jwks {
+  internal;
+  if ($http_x_mode != new) { return 200 '{"keys":[{"kty":"oct","use":"enc","kid":"old","alg":"dir","k":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"}]}'; }
+  alias $TEST_NGINX_DATA_DIR/jwe/jwe.jwks;
+}
+--- log_level: debug
+--- grep_error_log eval: qr/http subrequest "[^"]+"|failed to decrypt jwe token/
+--- request
+GET /
+--- more_headers
+X-Mode: new
+Authorization: Bearer eyJhbGciOiJkaXIiLCJlbmMiOiJBMjU2R0NNIiwia2lkIjoiZGlyMSJ9..QVUtMuICdvyijtJo.NfavxxmHTHqPO5IRyCKslPQqlTc7oZL5-BsIXv11cEImkLsCnQ.EFsQJ_9JGnIB-dSaG1nkAg
+--- wait: 1.2
+--- error_code: 200
+--- grep_error_log_out eval
+"http subrequest \"/same_kid_enc.jwks?\"\nfailed to decrypt jwe token\nhttp subrequest \"/same_kid_enc.jwks?\"\n"
+
+=== refresh_on_miss with an incompatible file key of the same kid: undecryptable token refetches once and logs once
+--- http_config
+include $TEST_NGINX_CONF_DIR/authorized_server.conf;
+--- config
+location / {
+  auth_jwt "";
+  auth_jwt_type encrypted;
+  auth_jwt_key_file $TEST_NGINX_DATA_DIR/jwe/jwe_kw_dir1.jwks;
+  auth_jwt_key_request /same_kid_enc.jwks;
+  auth_jwt_key_cache 43s refresh_on_miss;
+  include $TEST_NGINX_CONF_DIR/authorized_proxy.conf;
+}
+location = /same_kid_enc.jwks {
+  internal;
+  if ($http_x_mode != new) { return 200 '{"keys":[{"kty":"oct","use":"enc","kid":"old","alg":"dir","k":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"}]}'; }
+  alias $TEST_NGINX_DATA_DIR/jwe/jwe.jwks;
+}
+--- log_level: debug
+--- grep_error_log eval: qr/http subrequest "[^"]+"|failed to decrypt jwe token/
+--- request
+GET /
+--- more_headers
+X-Mode: new
+Authorization: Bearer eyJhbGciOiJkaXIiLCJlbmMiOiJBMjU2R0NNIiwia2lkIjoiZGlyMSJ9..QVUtMuICdvyijtJo.NfavxxmHTHqPO5IRyCKslPQqlTc7oZL5-BsIXv11cEImkLsCnQ.EFsQJ_9JGnIB-dSaG1nkAA
+--- error_code: 401
+--- grep_error_log_out eval
+"http subrequest \"/same_kid_enc.jwks?\"\nfailed to decrypt jwe token\nhttp subrequest \"/same_kid_enc.jwks?\"\nhttp subrequest \"/same_kid_enc.jwks?\"\nfailed to decrypt jwe token\n"
+
+=== refresh_on_miss with an incompatible file key of the same kid: no refetch within the refresh interval
+--- http_config
+include $TEST_NGINX_CONF_DIR/authorized_server.conf;
+--- config
+location / {
+  auth_jwt "";
+  auth_jwt_type encrypted;
+  auth_jwt_key_file $TEST_NGINX_DATA_DIR/jwe/jwe_kw_dir1.jwks;
+  auth_jwt_key_request /same_kid_enc.jwks;
+  auth_jwt_key_cache 43s refresh_on_miss;
+  include $TEST_NGINX_CONF_DIR/authorized_proxy.conf;
+}
+location = /same_kid_enc.jwks {
+  internal;
+  if ($http_x_mode != new) { return 200 '{"keys":[{"kty":"oct","use":"enc","kid":"old","alg":"dir","k":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"}]}'; }
+  alias $TEST_NGINX_DATA_DIR/jwe/jwe.jwks;
+}
+--- log_level: debug
+--- grep_error_log eval: qr/http subrequest "[^"]+"|failed to decrypt jwe token/
+--- request
+GET /
+--- more_headers
+X-Mode: new
+Authorization: Bearer eyJhbGciOiJkaXIiLCJlbmMiOiJBMjU2R0NNIiwia2lkIjoiZGlyMSJ9..QVUtMuICdvyijtJo.NfavxxmHTHqPO5IRyCKslPQqlTc7oZL5-BsIXv11cEImkLsCnQ.EFsQJ_9JGnIB-dSaG1nkAA
+--- error_code: 401
+--- grep_error_log_out eval
+"http subrequest \"/same_kid_enc.jwks?\"\nfailed to decrypt jwe token\nhttp subrequest \"/same_kid_enc.jwks?\"\nhttp subrequest \"/same_kid_enc.jwks?\"\nfailed to decrypt jwe token\nfailed to decrypt jwe token\n"
