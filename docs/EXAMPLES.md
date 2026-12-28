@@ -59,6 +59,61 @@ server {
 }
 ```
 
+### Accepting Encrypted Tokens (JWE)
+
+With `auth_jwt_type encrypted`, the JWE is decrypted and the plaintext is used as the claims:
+
+```nginx
+location / {
+    auth_jwt          "closed site";
+    auth_jwt_type     encrypted;
+    auth_jwt_key_file /etc/nginx/jwe.jwks;
+
+    auth_jwt_require_claim iss eq "https://idp.example.com";
+    auth_jwt_require_claim aud eq "myapp";
+}
+```
+
+Decryption key file format (for `alg` `dir` with `enc` `A256GCM`):
+
+```json
+{
+    "keys": [
+        {
+            "kty": "oct",
+            "kid": "enc1",
+            "use": "enc",
+            "alg": "dir",
+            "k": "<base64url of a 32-byte key>"
+        }
+    ]
+}
+```
+
+`encrypted` verifies no signature, so the sender is not authenticated.
+With RSA-OAEP in particular, anyone who has the public key can create a token.
+Use `nested` when the sender must be authenticated (see [SECURITY](SECURITY.md#jwe-handling)).
+
+### Verifying Signed and Encrypted Tokens (Nested JWT)
+
+With `auth_jwt_type nested`, the JWE is decrypted and then the signature of the inner JWS is verified.
+The following example reads the decryption keys from a local file and fetches the signature verification keys from the IdP:
+
+```nginx
+location / {
+    auth_jwt             "closed site";
+    auth_jwt_type        nested;
+    auth_jwt_key_file    /etc/nginx/jwe.jwks;
+    auth_jwt_key_request /jwks_uri;
+    auth_jwt_key_cache   1h refresh_on_miss;
+}
+
+location = /jwks_uri {
+    internal;
+    proxy_pass https://idp.example.com/keys;
+}
+```
+
 ### Revocation List by Subject
 
 Deny authentication for specific JWT `sub` values using a revocation list file:
