@@ -5,6 +5,50 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Added
+
+- Add the `auth_jwt_type signed|encrypted|nested` directive and the `$jwt_payload` variable, compatible with NGINX Plus, to support JWE
+  - `encrypted` decrypts a JWE and uses the plaintext as the claims. No signature is verified, so the sender is not authenticated
+  - `nested` decrypts a JWE whose plaintext is a JWS, then verifies the inner signature as usual
+  - Key management algorithms: A128KW, A192KW, A256KW, A128GCMKW, A192GCMKW, A256GCMKW, dir, RSA-OAEP, RSA-OAEP-256, RSA-OAEP-384, RSA-OAEP-512. Content encryption: A128GCM, A192GCM, A256GCM, A128CBC-HS256, A192CBC-HS384, A256CBC-HS512
+  - Decryption keys are RSA private keys and `oct` keys with `alg` in the JWKS given to `auth_jwt_key_file` or `auth_jwt_key_request`. The `keyval` format cannot be used
+  - `refresh_on_miss` of `auth_jwt_key_cache` also refetches the keys when the `kid` of a JWE matches no cached decryption key
+  - The presence of decryption keys is not checked at configuration load; a request is rejected with 401 if none is obtained
+  - For `encrypted` and `nested`, claim values are not written to the logs for requirement mismatches, revoked `sub` or expired tokens
+  - `auth_jwt_key_cache` treats a response without the keys used by the type of the location as a failed fetch
+  - When neither `auth_jwt_key_file` nor any unexpired cache holds a kind of key the location uses, the keys are fetched again, at least 1 second apart
+  - `nested` with `auth_jwt_validate_sig off` is reported with a warning at configuration load
+
+### Changed
+
+- **Breaking:** a JWKS whose key values such as `n`, `x` or `k` contain padding (`=`) or other characters outside base64url is rejected as a whole. This also applies to signature verification keys
+- **Breaking:** JWKS verification keys are selected by `alg` and `key_ops` in addition to `use`. Keys with a JWE `alg`, a `use` other than `sig`, a `key_ops` without `verify`, or an empty or non-string `kid` or `alg` are not used
+  - Unused keys are not matched by `kid`, so a token naming such a `kid` can be verified by a key without `kid`
+  - A JWKS with no key usable for verification or decryption fails to load. Check that the required keys still load before upgrading
+- **Breaking:** `keyval` RSA public keys with a modulus outside 2048 to 16384 bits are no longer loaded
+- **Breaking:** RSA public keys whose exponent is not an odd value of at least 3, smaller than the modulus and at most 64 bits long are no longer loaded
+- **Breaking:** `keyval` RSA-PSS keys no longer verify `RS256` / `RS384` / `RS512`
+- **Breaking:** tokens whose `kid` is empty or not a string are rejected
+- **Breaking:** `$jwt_header_<name>`, `$jwt_claim_<name>` and the variables of `auth_jwt_claim_set` / `auth_jwt_header_set` replace CR and LF in values with spaces
+
+### Fixed
+
+- Verify the token again with the settings of the new location after an internal redirect, instead of carrying over the result of the previous location
+- Fix fragments of key material being written to the error log when key JSON fails to parse
+- Escape and truncate `alg`, `kid` and similar values from tokens and keys in key loading and signature verification logs
+- Log token JSON parse failures at `debug` instead of `error`
+- Fix OpenSSL error queue entries left behind by a failed signature verification, which could later be logged as unrelated errors
+- Cleanse the key file read buffer after parsing
+
+### Dependencies
+
+- Bumped the [nxe-jwx](https://github.com/kjdev/nxe-jwx) submodule from 0.5.0 to 0.7.0
+  - Adds JWE decryption and stricter JWK parsing, which this module uses
+- Bumped the [nxe-json](https://github.com/kjdev/nxe-json) submodule from 0.5.0 to 0.6.0
+  - Fixes crashes with a NULL pool and NUL-terminates the string copied by `nxe_json_object_get_string`
+- Bumped the [nxe-phase](https://github.com/kjdev/nxe-phase) submodule from 0.1.0 to 0.2.0
+  - Retries the handler registry reset after a partial initialization failure
+
 ## [0.16.0] - 2026-12-14
 
 ### Added
