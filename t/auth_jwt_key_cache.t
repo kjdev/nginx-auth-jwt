@@ -1172,3 +1172,58 @@ Authorization: Bearer eyJhbGciOiJSU0EtT0FFUCIsImVuYyI6IkEyNTZHQ00iLCJraWQiOiJyc2
 --- error_code: 200
 --- grep_error_log_out eval
 "http subrequest \"/jwks_types?\"\nhttp subrequest \"/jwks_types?\"\n"
+
+=== use-less HS key is not a decryption key: warm up
+--- http_config
+include $TEST_NGINX_CONF_DIR/authorized_server.conf;
+--- config
+include $TEST_NGINX_CONF_DIR/jwt.conf;
+location / {
+  set $t $test1_jwt;
+  if ($arg_k) { set $t $test2_jwt; }
+  auth_jwt "" token=$t;
+  auth_jwt_key_request /jwks_hs;
+  auth_jwt_key_cache 30s refresh_on_miss;
+  include $TEST_NGINX_CONF_DIR/authorized_proxy.conf;
+}
+location = /jwks_hs {
+  internal;
+  if ($http_x_mode = new) { return 200 '{"keys":[{"kty":"oct","use":"sig","kid":"test2","alg":"HS384","k":"dGVzdDIuc2VjcmV0"}]}'; }
+  return 200 '{"keys":[{"kty":"oct","kid":"test1","alg":"HS256","k":"dGVzdDEuc2VjcmV0"}]}';
+}
+--- log_level: debug
+--- grep_error_log eval: qr/http subrequest "[^"]+"/
+--- request
+GET /
+--- wait: 1.2
+--- error_code: 200
+--- grep_error_log_out eval
+"http subrequest \"/jwks_hs?\"\n"
+
+=== use-less HS key is not a decryption key: rotated key is accepted
+--- http_config
+include $TEST_NGINX_CONF_DIR/authorized_server.conf;
+--- config
+include $TEST_NGINX_CONF_DIR/jwt.conf;
+location / {
+  set $t $test1_jwt;
+  if ($arg_k) { set $t $test2_jwt; }
+  auth_jwt "" token=$t;
+  auth_jwt_key_request /jwks_hs;
+  auth_jwt_key_cache 30s refresh_on_miss;
+  include $TEST_NGINX_CONF_DIR/authorized_proxy.conf;
+}
+location = /jwks_hs {
+  internal;
+  if ($http_x_mode = new) { return 200 '{"keys":[{"kty":"oct","use":"sig","kid":"test2","alg":"HS384","k":"dGVzdDIuc2VjcmV0"}]}'; }
+  return 200 '{"keys":[{"kty":"oct","kid":"test1","alg":"HS256","k":"dGVzdDEuc2VjcmV0"}]}';
+}
+--- log_level: debug
+--- grep_error_log eval: qr/http subrequest "[^"]+"/
+--- request
+GET /?k=1
+--- more_headers
+X-Mode: new
+--- error_code: 200
+--- grep_error_log_out eval
+"http subrequest \"/jwks_hs?\"\nhttp subrequest \"/jwks_hs?\"\n"
