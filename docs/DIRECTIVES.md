@@ -243,6 +243,7 @@ With `refresh_on_miss`, when the token's `kid` is not empty and matches none of 
 The `kid` of a JWS is matched against the verification keys and the `kid` of a JWE against the decryption keys (`nested` matches both).
 Verification keys are compared with cached keys only.
 Decryption keys are compared with every loaded key, including those from `auth_jwt_key_file`.
+When the `kid` of a JWE matches a loaded key but no key decrypts the token, the keys are refetched in the same way and decryption is retried (this covers a different key published under the same `kid`).
 This avoids rejecting tokens with a new `kid` until expiry right after an IdP key rotation.
 
 - At most one refetch per request
