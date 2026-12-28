@@ -1744,7 +1744,7 @@ Authorization: Bearer eyJhbGciOiJkaXIiLCJlbmMiOiJBMjU2R0NNIiwia2lkIjoiZGlyMSJ9..
 --- grep_error_log_out eval
 "http subrequest \"/outer_enc.jwks?\"\n"
 
-=== encrypted refresh_on_miss: unknown kid does not refetch
+=== encrypted refresh_on_miss: unknown kid refetches
 --- http_config
 include $TEST_NGINX_CONF_DIR/authorized_server.conf;
 --- config
@@ -1768,7 +1768,7 @@ Authorization: Bearer eyJhbGciOiJkaXIiLCJlbmMiOiJBMjU2R0NNIiwia2lkIjoibm9raWQifQ
 --- error_code: 401
 --- error_log: failed to decrypt jwe token
 --- grep_error_log_out eval
-"http subrequest \"/outer_enc.jwks?\"\n"
+"http subrequest \"/outer_enc.jwks?\"\nhttp subrequest \"/outer_enc.jwks?\"\n"
 
 === nested refresh_on_miss with an unknown outer kid: warm up
 --- http_config
@@ -1796,7 +1796,7 @@ Authorization: Bearer eyJhbGciOiJkaXIiLCJlbmMiOiJBMjU2R0NNIiwia2lkIjoiZGlyMSIsIm
 --- grep_error_log_out eval
 "http subrequest \"/outer_nested.jwks?\"\n"
 
-=== nested refresh_on_miss with an unknown outer kid: no refetch
+=== nested refresh_on_miss with an unknown outer kid: refetches
 --- http_config
 include $TEST_NGINX_CONF_DIR/authorized_server.conf;
 --- config
@@ -1820,7 +1820,7 @@ Authorization: Bearer eyJhbGciOiJkaXIiLCJlbmMiOiJBMjU2R0NNIiwia2lkIjoibm9raWQifQ
 --- error_code: 401
 --- error_log: failed to decrypt jwe token
 --- grep_error_log_out eval
-"http subrequest \"/outer_nested.jwks?\"\n"
+"http subrequest \"/outer_nested.jwks?\"\nhttp subrequest \"/outer_nested.jwks?\"\n"
 
 === nested refresh_on_miss with an unknown outer kid: unknown inner kid still refetches
 --- http_config
@@ -1846,3 +1846,219 @@ Authorization: Bearer eyJhbGciOiJkaXIiLCJlbmMiOiJBMjU2R0NNIiwia2lkIjoiZGlyMSIsIm
 --- error_code: 401
 --- grep_error_log_out eval
 "http subrequest \"/outer_nested.jwks?\"\nhttp subrequest \"/outer_nested.jwks?\"\n"
+
+=== encrypted refresh_on_miss after decryption key rotation: warm up
+--- http_config
+include $TEST_NGINX_CONF_DIR/authorized_server.conf;
+--- config
+location / {
+  auth_jwt "";
+  auth_jwt_type encrypted;
+  auth_jwt_key_request /rotate_enc.jwks;
+  auth_jwt_key_cache 39s refresh_on_miss;
+  include $TEST_NGINX_CONF_DIR/authorized_proxy.conf;
+}
+location = /rotate_enc.jwks {
+  internal;
+  if ($http_x_mode != new) { return 200 '{"keys":[{"kty":"oct","use":"enc","kid":"old","alg":"dir","k":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"}]}'; }
+  alias $TEST_NGINX_DATA_DIR/jwe/jwe.jwks;
+}
+--- log_level: debug
+--- grep_error_log eval: qr/http subrequest "[^"]+"/
+--- request
+GET /
+--- more_headers
+Authorization: Bearer eyJhbGciOiJkaXIiLCJlbmMiOiJBMjU2R0NNIiwia2lkIjoiZGlyMSJ9..QVUtMuICdvyijtJo.NfavxxmHTHqPO5IRyCKslPQqlTc7oZL5-BsIXv11cEImkLsCnQ.EFsQJ_9JGnIB-dSaG1nkAg
+--- wait: 1.2
+--- error_code: 401
+--- grep_error_log_out eval
+"http subrequest \"/rotate_enc.jwks?\"\n"
+
+=== encrypted refresh_on_miss after decryption key rotation: token without kid does not refetch
+--- http_config
+include $TEST_NGINX_CONF_DIR/authorized_server.conf;
+--- config
+location / {
+  auth_jwt "";
+  auth_jwt_type encrypted;
+  auth_jwt_key_request /rotate_enc.jwks;
+  auth_jwt_key_cache 39s refresh_on_miss;
+  include $TEST_NGINX_CONF_DIR/authorized_proxy.conf;
+}
+location = /rotate_enc.jwks {
+  internal;
+  if ($http_x_mode != new) { return 200 '{"keys":[{"kty":"oct","use":"enc","kid":"old","alg":"dir","k":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"}]}'; }
+  alias $TEST_NGINX_DATA_DIR/jwe/jwe.jwks;
+}
+--- log_level: debug
+--- grep_error_log eval: qr/http subrequest "[^"]+"/
+--- request
+GET /
+--- more_headers
+X-Mode: new
+Authorization: Bearer eyJhbGciOiJkaXIiLCJlbmMiOiJBMjU2R0NNIn0..AAAAAAAAAAAAAAAA.AAAA.AAAAAAAAAAAAAAAAAAAAAA
+--- error_code: 401
+--- grep_error_log_out eval
+"http subrequest \"/rotate_enc.jwks?\"\n"
+
+=== encrypted refresh_on_miss after decryption key rotation: new kid is accepted
+--- http_config
+include $TEST_NGINX_CONF_DIR/authorized_server.conf;
+--- config
+location / {
+  auth_jwt "";
+  auth_jwt_type encrypted;
+  auth_jwt_key_request /rotate_enc.jwks;
+  auth_jwt_key_cache 39s refresh_on_miss;
+  include $TEST_NGINX_CONF_DIR/authorized_proxy.conf;
+}
+location = /rotate_enc.jwks {
+  internal;
+  if ($http_x_mode != new) { return 200 '{"keys":[{"kty":"oct","use":"enc","kid":"old","alg":"dir","k":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"}]}'; }
+  alias $TEST_NGINX_DATA_DIR/jwe/jwe.jwks;
+}
+--- log_level: debug
+--- grep_error_log eval: qr/http subrequest "[^"]+"/
+--- request
+GET /
+--- more_headers
+X-Mode: new
+Authorization: Bearer eyJhbGciOiJkaXIiLCJlbmMiOiJBMjU2R0NNIiwia2lkIjoiZGlyMSJ9..QVUtMuICdvyijtJo.NfavxxmHTHqPO5IRyCKslPQqlTc7oZL5-BsIXv11cEImkLsCnQ.EFsQJ_9JGnIB-dSaG1nkAg
+--- error_code: 200
+--- grep_error_log_out eval
+"http subrequest \"/rotate_enc.jwks?\"\nhttp subrequest \"/rotate_enc.jwks?\"\n"
+
+=== encrypted refresh_on_miss after decryption key rotation: known kid does not refetch
+--- http_config
+include $TEST_NGINX_CONF_DIR/authorized_server.conf;
+--- config
+location / {
+  auth_jwt "";
+  auth_jwt_type encrypted;
+  auth_jwt_key_request /rotate_enc.jwks;
+  auth_jwt_key_cache 39s refresh_on_miss;
+  include $TEST_NGINX_CONF_DIR/authorized_proxy.conf;
+}
+location = /rotate_enc.jwks {
+  internal;
+  if ($http_x_mode != new) { return 200 '{"keys":[{"kty":"oct","use":"enc","kid":"old","alg":"dir","k":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"}]}'; }
+  alias $TEST_NGINX_DATA_DIR/jwe/jwe.jwks;
+}
+--- log_level: debug
+--- grep_error_log eval: qr/http subrequest "[^"]+"/
+--- request
+GET /
+--- more_headers
+X-Mode: new
+Authorization: Bearer eyJhbGciOiJkaXIiLCJlbmMiOiJBMjU2R0NNIiwia2lkIjoiZGlyMSJ9..QVUtMuICdvyijtJo.NfavxxmHTHqPO5IRyCKslPQqlTc7oZL5-BsIXv11cEImkLsCnQ.EFsQJ_9JGnIB-dSaG1nkAg
+--- error_code: 200
+--- grep_error_log_out eval
+"http subrequest \"/rotate_enc.jwks?\"\nhttp subrequest \"/rotate_enc.jwks?\"\n"
+
+=== nested refresh_on_miss after decryption key rotation: warm up
+--- http_config
+include $TEST_NGINX_CONF_DIR/authorized_server.conf;
+--- config
+location / {
+  auth_jwt "";
+  auth_jwt_type nested;
+  auth_jwt_key_request /rotate_nested.jwks;
+  auth_jwt_key_cache 41s refresh_on_miss;
+  include $TEST_NGINX_CONF_DIR/authorized_proxy.conf;
+}
+location = /rotate_nested.jwks {
+  internal;
+  if ($http_x_mode != new) { return 200 '{"keys":[{"kty":"oct","use":"enc","kid":"old","alg":"dir","k":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"},{"kty":"oct","use":"sig","kid":"dir1","alg":"HS256","k":"dGVzdDEuc2VjcmV0"}]}'; }
+  alias $TEST_NGINX_DATA_DIR/jwe/jwe_nested.jwks;
+}
+--- log_level: debug
+--- grep_error_log eval: qr/http subrequest "[^"]+"/
+--- request
+GET /
+--- more_headers
+Authorization: Bearer eyJhbGciOiJkaXIiLCJlbmMiOiJBMjU2R0NNIiwia2lkIjoiZGlyMSIsImN0eSI6IkpXVCJ9..XmeXOCB6xutbOa8a.mewcQYCD76fcAK6sMp4sUrLFgwzZAVNNAyJ-JNBqF-nkF3mLtJoJv3VnGZzRogFIfnfi8UslU1KYja7bU5gJnhXY7Urx-342WVfC6tJ_75u0P0RWhoNP3FUbzFeOTnNKqPkHdjUSnQ5sBQaTQMZOmYJYEMNZtpprytWwZGxTPFKyxaLLazBbPmPBfwbRjBJ-rAXSDf4.wVlyywHzjlDFE6aZbqZijw
+--- wait: 1.2
+--- error_code: 401
+--- grep_error_log_out eval
+"http subrequest \"/rotate_nested.jwks?\"\n"
+
+=== nested refresh_on_miss after decryption key rotation: token without kid does not refetch
+--- http_config
+include $TEST_NGINX_CONF_DIR/authorized_server.conf;
+--- config
+location / {
+  auth_jwt "";
+  auth_jwt_type nested;
+  auth_jwt_key_request /rotate_nested.jwks;
+  auth_jwt_key_cache 41s refresh_on_miss;
+  include $TEST_NGINX_CONF_DIR/authorized_proxy.conf;
+}
+location = /rotate_nested.jwks {
+  internal;
+  if ($http_x_mode != new) { return 200 '{"keys":[{"kty":"oct","use":"enc","kid":"old","alg":"dir","k":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"},{"kty":"oct","use":"sig","kid":"dir1","alg":"HS256","k":"dGVzdDEuc2VjcmV0"}]}'; }
+  alias $TEST_NGINX_DATA_DIR/jwe/jwe_nested.jwks;
+}
+--- log_level: debug
+--- grep_error_log eval: qr/http subrequest "[^"]+"/
+--- request
+GET /
+--- more_headers
+X-Mode: new
+Authorization: Bearer eyJhbGciOiJkaXIiLCJlbmMiOiJBMjU2R0NNIn0..AAAAAAAAAAAAAAAA.AAAA.AAAAAAAAAAAAAAAAAAAAAA
+--- error_code: 401
+--- grep_error_log_out eval
+"http subrequest \"/rotate_nested.jwks?\"\n"
+
+=== nested refresh_on_miss after decryption key rotation: new kid is accepted
+--- http_config
+include $TEST_NGINX_CONF_DIR/authorized_server.conf;
+--- config
+location / {
+  auth_jwt "";
+  auth_jwt_type nested;
+  auth_jwt_key_request /rotate_nested.jwks;
+  auth_jwt_key_cache 41s refresh_on_miss;
+  include $TEST_NGINX_CONF_DIR/authorized_proxy.conf;
+}
+location = /rotate_nested.jwks {
+  internal;
+  if ($http_x_mode != new) { return 200 '{"keys":[{"kty":"oct","use":"enc","kid":"old","alg":"dir","k":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"},{"kty":"oct","use":"sig","kid":"dir1","alg":"HS256","k":"dGVzdDEuc2VjcmV0"}]}'; }
+  alias $TEST_NGINX_DATA_DIR/jwe/jwe_nested.jwks;
+}
+--- log_level: debug
+--- grep_error_log eval: qr/http subrequest "[^"]+"/
+--- request
+GET /
+--- more_headers
+X-Mode: new
+Authorization: Bearer eyJhbGciOiJkaXIiLCJlbmMiOiJBMjU2R0NNIiwia2lkIjoiZGlyMSIsImN0eSI6IkpXVCJ9..XmeXOCB6xutbOa8a.mewcQYCD76fcAK6sMp4sUrLFgwzZAVNNAyJ-JNBqF-nkF3mLtJoJv3VnGZzRogFIfnfi8UslU1KYja7bU5gJnhXY7Urx-342WVfC6tJ_75u0P0RWhoNP3FUbzFeOTnNKqPkHdjUSnQ5sBQaTQMZOmYJYEMNZtpprytWwZGxTPFKyxaLLazBbPmPBfwbRjBJ-rAXSDf4.wVlyywHzjlDFE6aZbqZijw
+--- error_code: 200
+--- grep_error_log_out eval
+"http subrequest \"/rotate_nested.jwks?\"\nhttp subrequest \"/rotate_nested.jwks?\"\n"
+
+=== nested refresh_on_miss after decryption key rotation: known kid does not refetch
+--- http_config
+include $TEST_NGINX_CONF_DIR/authorized_server.conf;
+--- config
+location / {
+  auth_jwt "";
+  auth_jwt_type nested;
+  auth_jwt_key_request /rotate_nested.jwks;
+  auth_jwt_key_cache 41s refresh_on_miss;
+  include $TEST_NGINX_CONF_DIR/authorized_proxy.conf;
+}
+location = /rotate_nested.jwks {
+  internal;
+  if ($http_x_mode != new) { return 200 '{"keys":[{"kty":"oct","use":"enc","kid":"old","alg":"dir","k":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"},{"kty":"oct","use":"sig","kid":"dir1","alg":"HS256","k":"dGVzdDEuc2VjcmV0"}]}'; }
+  alias $TEST_NGINX_DATA_DIR/jwe/jwe_nested.jwks;
+}
+--- log_level: debug
+--- grep_error_log eval: qr/http subrequest "[^"]+"/
+--- request
+GET /
+--- more_headers
+X-Mode: new
+Authorization: Bearer eyJhbGciOiJkaXIiLCJlbmMiOiJBMjU2R0NNIiwia2lkIjoiZGlyMSIsImN0eSI6IkpXVCJ9..XmeXOCB6xutbOa8a.mewcQYCD76fcAK6sMp4sUrLFgwzZAVNNAyJ-JNBqF-nkF3mLtJoJv3VnGZzRogFIfnfi8UslU1KYja7bU5gJnhXY7Urx-342WVfC6tJ_75u0P0RWhoNP3FUbzFeOTnNKqPkHdjUSnQ5sBQaTQMZOmYJYEMNZtpprytWwZGxTPFKyxaLLazBbPmPBfwbRjBJ-rAXSDf4.wVlyywHzjlDFE6aZbqZijw
+--- error_code: 200
+--- grep_error_log_out eval
+"http subrequest \"/rotate_nested.jwks?\"\nhttp subrequest \"/rotate_nested.jwks?\"\n"
