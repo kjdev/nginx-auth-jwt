@@ -2791,9 +2791,10 @@ ngx_http_auth_jwt_key_gen_use(ngx_http_request_t *r,
 
 /*
  * Decryption keys belong to this recipient, so a loaded key from any source
- * settles the kid.  For verification keys only the cached generations tell
- * whether the issuer has published it: a same-kid key from an uncached source
- * must not suppress the refresh.
+ * makes a refetch before decryption unnecessary; a key that then fails to
+ * decrypt is handled by refetching afterwards.  For verification keys only the
+ * cached generations tell whether the issuer has published it: a same-kid key
+ * from an uncached source must not suppress the refresh.
  */
 static ngx_flag_t
 ngx_http_auth_jwt_has_kid(const ngx_http_auth_jwt_ctx_t *ctx,
@@ -3722,18 +3723,18 @@ ngx_http_auth_jwt_create_jwt(ngx_pool_t *pool, nxe_jwx_token_t *jwx)
     return jwt;
 }
 
+/* NGX_DECLINED: no loaded key decrypts the token */
 static ngx_int_t
 ngx_http_auth_jwt_open_encrypted(ngx_http_request_t *r,
     ngx_http_auth_jwt_ctx_t *ctx, const ngx_str_t *token)
 {
     ngx_str_t plain;
+    ngx_int_t rc;
 
-    if (ngx_http_auth_jwt_keystore_decrypt(ctx->keys, token, r->pool,
-                                           &ctx->jwx_token, &plain) != NGX_OK)
-    {
-        ngx_log_error(NGX_LOG_INFO, r->connection->log, 0,
-                      "auth_jwt: rejected due to failed to decrypt jwe token");
-        return NGX_ERROR;
+    rc = ngx_http_auth_jwt_keystore_decrypt(ctx->keys, token, r->pool,
+                                            &ctx->jwx_token, &plain);
+    if (rc != NGX_OK) {
+        return rc;
     }
 
     ctx->jwt = ngx_http_auth_jwt_create_jwt(r->pool, ctx->jwx_token);
@@ -3775,13 +3776,12 @@ ngx_http_auth_jwt_open_nested(ngx_http_request_t *r,
     ngx_http_auth_jwt_ctx_t *ctx, const ngx_str_t *token)
 {
     ngx_str_t plain;
+    ngx_int_t rc;
 
-    if (ngx_http_auth_jwt_keystore_decrypt(ctx->keys, token, r->pool,
-                                           NULL, &plain) != NGX_OK)
-    {
-        ngx_log_error(NGX_LOG_INFO, r->connection->log, 0,
-                      "auth_jwt: rejected due to failed to decrypt jwe token");
-        return NGX_ERROR;
+    rc = ngx_http_auth_jwt_keystore_decrypt(ctx->keys, token, r->pool,
+                                            NULL, &plain);
+    if (rc != NGX_OK) {
+        return rc;
     }
 
     /* base64url decoding stops at '=', so trailing bytes would still verify
@@ -3805,7 +3805,8 @@ ngx_http_auth_jwt_open_nested(ngx_http_request_t *r,
 /*
  * Turn the presented token into ctx->jwx_token / ctx->jwt.  A signed token
  * is parsed before the keys are loaded; an encrypted or nested one needs
- * the decryption keys first.
+ * the decryption keys first.  NGX_DECLINED means that no loaded key decrypts
+ * it, which the caller logs once it gives up.
  */
 static ngx_int_t
 ngx_http_auth_jwt_open_token(ngx_http_request_t *r,
@@ -3886,13 +3887,13 @@ ngx_http_auth_jwt_jwe_kid(ngx_http_request_t *r,
 /*
  * The issuer may have rotated keys: fetch them again, once per request, when
  * no cached verification (enc = 0) or loaded decryption (enc = 1) key has the
- * kid.
+ * kid, or regardless of that with `force`.
  * NGX_OK means that the request can go on with the keys it now holds.
  */
 static ngx_int_t
 ngx_http_auth_jwt_refresh_on_miss(ngx_http_request_t *r,
     ngx_http_auth_jwt_loc_conf_t *cf, ngx_http_auth_jwt_ctx_t *ctx,
-    const ngx_str_t *kid, ngx_flag_t enc)
+    const ngx_str_t *kid, ngx_flag_t enc, ngx_flag_t force)
 {
     ngx_http_auth_jwt_key_request_t *kr;
     ngx_uint_t i;
@@ -3901,7 +3902,7 @@ ngx_http_auth_jwt_refresh_on_miss(ngx_http_request_t *r,
 
     if (!cf->key_cache.refresh_on_miss || cf->key_cache.time <= 0
         || ctx->refreshed || kid == NULL || kid->len == 0
-        || ngx_http_auth_jwt_has_kid(ctx, kid, enc))
+        || (!force && ngx_http_auth_jwt_has_kid(ctx, kid, enc)))
     {
         return NGX_OK;
     }
@@ -3951,16 +3952,37 @@ ngx_http_auth_jwt_validate(ngx_http_request_t *r,
         && !ctx->refreshed
         && ngx_http_auth_jwt_jwe_kid(r, ctx, &jwe_kid) == NGX_OK)
     {
-        rc = ngx_http_auth_jwt_refresh_on_miss(r, cf, ctx, &jwe_kid, 1);
+        rc = ngx_http_auth_jwt_refresh_on_miss(r, cf, ctx, &jwe_kid, 1, 0);
         if (rc != NGX_OK) {
             return rc;
         }
     }
 
-    if (ctx->jwt == NULL && ngx_http_auth_jwt_open_token(r, cf,
-                                                         ctx) != NGX_OK)
-    {
-        return NGX_ERROR;
+    if (ctx->jwt == NULL) {
+        rc = ngx_http_auth_jwt_open_token(r, cf, ctx);
+
+        /* a key with the same kid that cannot decrypt the token must not
+         * hide the key the issuer has published since */
+        if (rc == NGX_DECLINED && !ctx->refreshed
+            && ngx_http_auth_jwt_jwe_kid(r, ctx, &jwe_kid) == NGX_OK)
+        {
+            rc = ngx_http_auth_jwt_refresh_on_miss(r, cf, ctx, &jwe_kid, 1, 1);
+            if (rc != NGX_OK) {
+                return rc;
+            }
+
+            rc = ctx->refreshed
+                 ? ngx_http_auth_jwt_open_token(r, cf, ctx) : NGX_DECLINED;
+        }
+
+        if (rc != NGX_OK) {
+            if (rc == NGX_DECLINED) {
+                ngx_log_error(NGX_LOG_INFO, r->connection->log, 0,
+                              "auth_jwt: rejected due to failed to decrypt"
+                              " jwe token");
+            }
+            return NGX_ERROR;
+        }
     }
 
     /*
@@ -4115,7 +4137,7 @@ ngx_http_auth_jwt_validate(ngx_http_request_t *r,
 
     rc = ngx_http_auth_jwt_refresh_on_miss(r, cf, ctx,
                                            nxe_jwx_token_kid(ctx->jwx_token),
-                                           0);
+                                           0, 0);
     if (rc != NGX_OK) {
         return rc;
     }
