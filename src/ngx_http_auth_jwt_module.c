@@ -2496,6 +2496,16 @@ ngx_http_auth_jwt_merge_loc_conf(ngx_conf_t *cf, void *parent, void *child)
     ngx_conf_merge_value(conf->enabled, prev->enabled, 0);
     ngx_conf_merge_str_value(conf->realm, prev->realm, "");
 
+    if (conf->enabled == 1 && !conf->validate.sig
+        && conf->type == NGX_HTTP_AUTH_JWT_TYPE_NESTED)
+    {
+        ngx_conf_log_error(NGX_LOG_WARN, cf, 0,
+                           "auth_jwt: \"auth_jwt_validate_sig off\" with"
+                           " \"auth_jwt_type nested\" does not verify the"
+                           " signature of the inner token: anyone holding the"
+                           " public encryption key can forge tokens");
+    }
+
     if (ngx_http_auth_jwt_merge_revocation(&conf->revocation.subs,
                                            prev->revocation.subs) != NGX_OK
         || ngx_http_auth_jwt_merge_revocation(&conf->revocation.kids,
@@ -3614,20 +3624,26 @@ ngx_http_auth_jwt_validate_requirement(ngx_http_request_t *r,
         if (jwt_get_json == ngx_auth_jwt_claims_get_headers_json) {
             // NOTE: only header requirement
             if (ngx_strcmp("alg", requirement[i].name) == 0) {
+                ngx_flag_t none;
+
+                none = *algorithm != NULL
+                       && (*algorithm)->len == sizeof("none") - 1
+                       && ngx_strncmp((*algorithm)->data, "none",
+                                      (*algorithm)->len) == 0;
+
                 // NOTE: allow NONE algorithm when passing alg requirements,
                 // but only for signed: anyone holding the public encryption
                 // key can wrap an unsigned inner token
-                if (cf->type == NGX_HTTP_AUTH_JWT_TYPE_SIGNED
-                    && *algorithm != NULL
-                    && (*algorithm)->len == sizeof("none") - 1
-                    && ngx_strncmp((*algorithm)->data, "none",
-                                   (*algorithm)->len) == 0)
-                {
+                if (none && cf->type == NGX_HTTP_AUTH_JWT_TYPE_SIGNED) {
                     // NOTE: request-scoped: never mutate shared loc_conf
                     ctx->validate.sig = 0;
                 }
-                // NOTE: do not verify algorithm if alg requirements are met
-                *algorithm = NULL;
+
+                // NOTE: do not verify algorithm if alg requirements are met.
+                // A none that stays set is rejected by the caller
+                if (!none || cf->type == NGX_HTTP_AUTH_JWT_TYPE_SIGNED) {
+                    *algorithm = NULL;
+                }
             }
         }
     }
