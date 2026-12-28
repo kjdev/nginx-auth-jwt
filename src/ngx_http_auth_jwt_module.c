@@ -2732,16 +2732,6 @@ ngx_http_auth_jwt_key_gen_release(void *data)
     }
 }
 
-/* a keyval source never yields decryption keys */
-static ngx_flag_t
-ngx_http_auth_jwt_key_gen_lacks(const ngx_http_auth_jwt_key_gen_t *gen,
-    ngx_uint_t kinds, ngx_flag_t is_jwks)
-{
-    return ((kinds & NGX_HTTP_AUTH_JWT_KEY_SIG) && gen->jwks == NULL)
-           || ((kinds & NGX_HTTP_AUTH_JWT_KEY_ENC) && is_jwks
-               && gen->enc == NULL);
-}
-
 /*
  * Pin a cached generation to the request and add its keys to the request
  * keystore.  The pin is dropped when the request pool is destroyed.
@@ -3084,6 +3074,54 @@ ngx_http_auth_jwt_key_request_handler(ngx_http_request_t *r,
     return rc;
 }
 
+/*
+ * The kinds of key the location needs that neither the static keys in ctx->keys
+ * nor any unexpired cache entry of its key requests supplies.
+ */
+static ngx_uint_t
+ngx_http_auth_jwt_missing_key_kinds(const ngx_http_auth_jwt_loc_conf_t *cf,
+    const ngx_http_auth_jwt_ctx_t *ctx)
+{
+    ngx_http_auth_jwt_key_request_t *key_request;
+    ngx_uint_t i, missing;
+
+    missing = ngx_http_auth_jwt_key_need(cf->type);
+
+    if (!cf->validate.sig
+        || ngx_http_auth_jwt_keystore_count(ctx->keys) > 0)
+    {
+        missing &= ~NGX_HTTP_AUTH_JWT_KEY_SIG;
+    }
+    if (ngx_http_auth_jwt_keystore_count_enc(ctx->keys) > 0) {
+        missing &= ~NGX_HTTP_AUTH_JWT_KEY_ENC;
+    }
+
+    if (cf->key_cache.time <= 0) {
+        return missing;
+    }
+
+    key_request = cf->key.requests->elts;
+
+    for (i = 0; i < cf->key.requests->nelts; i++) {
+        const ngx_http_auth_jwt_key_cache_t *cache = key_request[i].cache;
+
+        if (cache == NULL
+            || !ngx_http_auth_jwt_key_cache_fresh(cache, cf->key_cache.time))
+        {
+            continue;
+        }
+
+        if (cache->gen->jwks != NULL) {
+            missing &= ~NGX_HTTP_AUTH_JWT_KEY_SIG;
+        }
+        if (cache->gen->enc != NULL) {
+            missing &= ~NGX_HTTP_AUTH_JWT_KEY_ENC;
+        }
+    }
+
+    return missing;
+}
+
 static ngx_int_t
 ngx_http_auth_jwt_load_keys(ngx_http_request_t *r,
     ngx_http_auth_jwt_loc_conf_t *cf,
@@ -3176,24 +3214,16 @@ ngx_http_auth_jwt_load_keys(ngx_http_request_t *r,
         ngx_int_t flags = 0;
         ngx_http_post_subrequest_t *ps;
         ngx_http_request_t *sr;
-        ngx_uint_t i;
+        ngx_uint_t i, yields;
+        ngx_flag_t refetch;
         ngx_http_auth_jwt_key_request_t *key_request, *kr;
 
         flags = NGX_HTTP_SUBREQUEST_WAITED | NGX_HTTP_SUBREQUEST_IN_MEMORY;
 
         key_request = cf->key.requests->elts;
 
-        /* before any cached generation is added, the keystore holds only the
-         * static keys; a kind they supply is not worth a refetch */
-        missing = ngx_http_auth_jwt_key_need(cf->type);
-        if (!cf->validate.sig
-            || ngx_http_auth_jwt_keystore_count(ctx->keys) > 0)
-        {
-            missing &= ~NGX_HTTP_AUTH_JWT_KEY_SIG;
-        }
-        if (ngx_http_auth_jwt_keystore_count_enc(ctx->keys) > 0) {
-            missing &= ~NGX_HTTP_AUTH_JWT_KEY_ENC;
-        }
+        /* must precede the loop, while ctx->keys holds only static keys */
+        missing = ngx_http_auth_jwt_missing_key_kinds(cf, ctx);
 
         for (i = 0; i < cf->key.requests->nelts; i++) {
             ngx_str_t url;
@@ -3223,22 +3253,29 @@ ngx_http_auth_jwt_load_keys(ngx_http_request_t *r,
                 continue;
             }
 
-            /* a location of another type may have cached a partial response,
-             * so a generation lacking a needed kind is fetched again, no more
-             * often than the refresh interval */
             if (!refresh && cache != NULL
-                && ngx_http_auth_jwt_key_cache_fresh(cache, cf->key_cache.time)
-                && !(ngx_http_auth_jwt_key_gen_lacks(cache->gen, missing,
-                                                     key_request[i].jwks)
-                     && ngx_http_auth_jwt_key_cache_refresh_due(cache)))
+                && ngx_http_auth_jwt_key_cache_fresh(cache, cf->key_cache.time))
             {
-                if (ngx_http_auth_jwt_key_gen_use(r, ctx, cache->gen)
-                    != NGX_OK)
-                {
-                    ngx_log_error(NGX_LOG_CRIT, r->connection->log, 0,
-                                  "auth_jwt: failed to use cached keys");
+                /* a location of another type may have cached a partial
+                 * response, so an entry that could supply a missing kind is
+                 * fetched again, no more often than the refresh interval.
+                 * A keyval source never yields decryption keys */
+                yields = key_request[i].jwks
+                         ? NGX_HTTP_AUTH_JWT_KEY_SIG
+                         | NGX_HTTP_AUTH_JWT_KEY_ENC
+                         : NGX_HTTP_AUTH_JWT_KEY_SIG;
+                refetch = (missing & yields)
+                          && ngx_http_auth_jwt_key_cache_refresh_due(cache);
+
+                if (!refetch) {
+                    if (ngx_http_auth_jwt_key_gen_use(r, ctx, cache->gen)
+                        != NGX_OK)
+                    {
+                        ngx_log_error(NGX_LOG_CRIT, r->connection->log, 0,
+                                      "auth_jwt: failed to use cached keys");
+                    }
+                    continue;
                 }
-                continue;
             }
 
             ps = ngx_palloc(r->pool, sizeof(ngx_http_post_subrequest_t));
