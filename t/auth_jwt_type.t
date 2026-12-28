@@ -860,6 +860,55 @@ Authorization: Bearer a.b.c.d.e.f
 --- no_error_log
 failed to decrypt jwe token
 
+=== encrypted: token with non-base64url characters is rejected before key loading
+--- http_config
+include $TEST_NGINX_CONF_DIR/authorized_server.conf;
+--- config
+location / {
+  auth_jwt "";
+  auth_jwt_type encrypted;
+  auth_jwt_key_request /jwe.jwks;
+  include $TEST_NGINX_CONF_DIR/authorized_proxy.conf;
+}
+location = /jwe.jwks {
+  internal;
+  alias $TEST_NGINX_DATA_DIR/jwe/jwe.jwks;
+}
+--- request
+GET /
+--- more_headers
+Authorization: Bearer a.b!.c.d.e
+--- error_code: 401
+--- log_level: debug
+--- error_log: failed to parse jwt token
+--- no_error_log
+http subrequest "/jwe.jwks?"
+
+=== nested: oversized token is rejected before key loading
+--- http_config
+include $TEST_NGINX_CONF_DIR/authorized_server.conf;
+large_client_header_buffers 4 32k;
+--- config
+location / {
+  auth_jwt "";
+  auth_jwt_type nested;
+  auth_jwt_key_request /jwe.jwks;
+  include $TEST_NGINX_CONF_DIR/authorized_proxy.conf;
+}
+location = /jwe.jwks {
+  internal;
+  alias $TEST_NGINX_DATA_DIR/jwe/jwe.jwks;
+}
+--- request
+GET /
+--- more_headers eval
+"Authorization: Bearer a.b.c." . ("d" x 16384) . ".e"
+--- error_code: 401
+--- log_level: debug
+--- error_log: failed to parse jwt token
+--- no_error_log
+http subrequest "/jwe.jwks?"
+
 === encrypted: auth_jwt_type at server level with keys in location
 --- http_config
 include $TEST_NGINX_CONF_DIR/authorized_server.conf;
