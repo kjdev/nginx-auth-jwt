@@ -21,23 +21,23 @@
  * list and accepts the first keyset that returns NGX_OK.
  */
 typedef struct {
-    ngx_array_t *keysets;       /* of nxe_jwx_jwks_t * (verification keys) */
-    ngx_array_t *enckeysets;    /* of nxe_jwx_jwks_t * (decryption keys) */
+    ngx_array_t *sig;           /* of nxe_jwx_jwks_t * (verification keys) */
+    ngx_array_t *enc;           /* of nxe_jwx_jwks_t * (decryption keys) */
 } ngx_http_auth_jwt_keystore_t;
 
 
 static ngx_http_auth_jwt_keystore_t *ngx_http_auth_jwt_keystore_create(
     ngx_pool_t *pool);
 static ngx_int_t ngx_http_auth_jwt_keystore_add(
-    ngx_http_auth_jwt_keystore_t *ks, nxe_jwx_jwks_t *jwks,
+    ngx_http_auth_jwt_keystore_t *ks, nxe_jwx_jwks_t *sig,
     nxe_jwx_jwks_t *enc);
 static ngx_int_t ngx_http_auth_jwt_keystore_append(
     ngx_http_auth_jwt_keystore_t *dst,
     const ngx_http_auth_jwt_keystore_t *src);
 static void ngx_http_auth_jwt_keystore_remove(
-    ngx_http_auth_jwt_keystore_t *ks, nxe_jwx_jwks_t *jwks,
+    ngx_http_auth_jwt_keystore_t *ks, nxe_jwx_jwks_t *sig,
     nxe_jwx_jwks_t *enc);
-static ngx_uint_t ngx_http_auth_jwt_keystore_count(
+static ngx_uint_t ngx_http_auth_jwt_keystore_count_sig(
     const ngx_http_auth_jwt_keystore_t *ks);
 static ngx_uint_t ngx_http_auth_jwt_keystore_count_enc(
     const ngx_http_auth_jwt_keystore_t *ks);
@@ -48,6 +48,19 @@ static ngx_int_t ngx_http_auth_jwt_keystore_verify(
 static ngx_int_t ngx_http_auth_jwt_decode_token(ngx_http_request_t *r,
     u_char *token, size_t token_len,
     nxe_jwx_token_t **out_jwx, ngx_auth_jwt_t **out_jwt);
+static ngx_auth_jwt_t *ngx_http_auth_jwt_create_jwt(ngx_pool_t *pool,
+    nxe_jwx_token_t *jwx);
+static int ngx_http_auth_jwt_key_import_string(ngx_pool_t *pool,
+    ngx_http_auth_jwt_keystore_t **keystore, const char *input,
+    const size_t len, const int is_jwks, const ngx_uint_t need);
+
+/* exact and prefix comparison of an ngx_str_t with a string literal */
+#define ngx_http_auth_jwt_str_eq(s, lit)                                   \
+        ((s)->len == sizeof(lit) - 1                                           \
+         && ngx_strncmp((s)->data, lit, sizeof(lit) - 1) == 0)
+#define ngx_http_auth_jwt_str_prefix(s, lit)                               \
+        ((s)->len >= sizeof(lit) - 1                                           \
+         && ngx_strncmp((s)->data, lit, sizeof(lit) - 1) == 0)
 
 #define NGX_HTTP_AUTH_JWT_CLAIM_VAR_PREFIX "jwt_claim_"
 #define NGX_HTTP_AUTH_JWT_HEADER_VAR_PREFIX "jwt_header_"
@@ -221,13 +234,13 @@ typedef struct {
 
 /*
  * One parsed key set held by the worker-local key cache.  The generation
- * owns its pool; requests that still reference `jwks` pin it with `refs`
+ * owns its pool; requests that still reference its keys pin it with `refs`
  * so a replacement never frees keys that an in-flight request will verify
  * against.
  */
 typedef struct {
     ngx_pool_t     *pool;
-    nxe_jwx_jwks_t *jwks;
+    nxe_jwx_jwks_t *sig;
     nxe_jwx_jwks_t *enc;
     ngx_uint_t      refs;
     ngx_flag_t      retired;
@@ -268,6 +281,8 @@ typedef char *(*auth_jwt_get_json)(ngx_auth_jwt_t *jwt, const char *key,
 
 #define NGX_HTTP_AUTH_JWT_KEY_SIG         0x01
 #define NGX_HTTP_AUTH_JWT_KEY_ENC         0x02
+#define NGX_HTTP_AUTH_JWT_KEY_ANY                                          \
+        (NGX_HTTP_AUTH_JWT_KEY_SIG | NGX_HTTP_AUTH_JWT_KEY_ENC)
 
 static ngx_conf_enum_t ngx_http_auth_jwt_types[] = {
     { ngx_string("signed"), NGX_HTTP_AUTH_JWT_TYPE_SIGNED },
@@ -516,55 +531,11 @@ ngx_http_auth_jwt_strdup(ngx_pool_t *pool, u_char *data, size_t len)
     return dst;
 }
 
-/*
- * The library's reason for skipping an oct key does not name the key and can
- * be muted.  Only use="enc" is reported: without "use" the key may be an
- * HMAC verification key, which needs no "alg".
- */
-static void
-ngx_http_auth_jwt_key_warn_no_alg(ngx_pool_t *pool, const ngx_str_t *buf)
+/* values read from an encrypted or nested token are kept out of the log */
+static ngx_flag_t
+ngx_http_auth_jwt_is_confidential(const ngx_http_auth_jwt_loc_conf_t *cf)
 {
-    size_t i, n;
-    ngx_str_t doc, kty, use, kid;
-    nxe_json_t *json, *keys, *jwk;
-
-    if (pool->log == NULL) {
-        return;
-    }
-
-    doc = *buf;
-
-    /* parse errors are already reported by the keyset parser */
-    json = nxe_json_parse(&doc, NULL);
-    if (json == NULL) {
-        return;
-    }
-
-    keys = nxe_json_object_get(json, "keys");
-    n = nxe_json_array_size(keys);
-
-    for (i = 0; i < n; i++) {
-        jwk = nxe_json_array_get(keys, i);
-
-        if (nxe_json_object_get(jwk, "alg") != NULL
-            || nxe_json_string(nxe_json_object_get(jwk, "kty"), &kty) != NGX_OK
-            || nxe_json_string(nxe_json_object_get(jwk, "use"), &use) != NGX_OK
-            || kty.len != 3 || ngx_strncmp(kty.data, "oct", 3) != 0
-            || use.len != 3 || ngx_strncmp(use.data, "enc", 3) != 0)
-        {
-            continue;
-        }
-
-        if (nxe_json_string(nxe_json_object_get(jwk, "kid"), &kid) != NGX_OK) {
-            ngx_str_null(&kid);
-        }
-
-        ngx_log_error(NGX_LOG_WARN, pool->log, 0,
-                      "auth_jwt: oct key (kid \"%V\") without \"alg\""
-                      " cannot be used for decryption", &kid);
-    }
-
-    nxe_json_free(json);
+    return cf->type != NGX_HTTP_AUTH_JWT_TYPE_SIGNED;
 }
 
 static ngx_uint_t
@@ -576,39 +547,48 @@ ngx_http_auth_jwt_key_need(ngx_int_t type)
     case NGX_HTTP_AUTH_JWT_TYPE_ENCRYPTED:
         return NGX_HTTP_AUTH_JWT_KEY_ENC;
     default:
-        return NGX_HTTP_AUTH_JWT_KEY_SIG | NGX_HTTP_AUTH_JWT_KEY_ENC;
+        return NGX_HTTP_AUTH_JWT_KEY_ANY;
     }
 }
 
 /* no JWS algorithm name starts with "A" */
 static ngx_flag_t
-ngx_http_auth_jwt_key_is_jwe_alg(const ngx_str_t *alg)
+ngx_http_auth_jwt_alg_is_jwe(const ngx_str_t *alg)
 {
-    return (alg->len > 0 && alg->data[0] == 'A')
-           || (alg->len >= 8 && ngx_strncmp(alg->data, "RSA-OAEP", 8) == 0)
-           || (alg->len == 3 && ngx_strncmp(alg->data, "dir", 3) == 0);
+    return ngx_http_auth_jwt_str_prefix(alg, "A")
+           || ngx_http_auth_jwt_str_prefix(alg, "RSA-OAEP")
+           || ngx_http_auth_jwt_str_eq(alg, "dir");
 }
 
 /* a JWE algorithm that no key is loaded for, in either direction */
 static ngx_flag_t
-ngx_http_auth_jwt_key_is_unsupported_alg(const ngx_str_t *alg)
+ngx_http_auth_jwt_alg_is_unsupported_jwe(const ngx_str_t *alg)
 {
-    return (alg->len == 6 && ngx_strncmp(alg->data, "RSA1_5", 6) == 0)
-           || (alg->len >= 7 && ngx_strncmp(alg->data, "ECDH-ES", 7) == 0)
-           || (alg->len >= 5 && ngx_strncmp(alg->data, "PBES2", 5) == 0);
+    return ngx_http_auth_jwt_str_eq(alg, "RSA1_5")
+           || ngx_http_auth_jwt_str_prefix(alg, "ECDH-ES")
+           || ngx_http_auth_jwt_str_prefix(alg, "PBES2");
 }
 
-/* whether a JWK without "use" cannot be meant for signature verification */
+/* whether a JWK is limited to decryption by "use", "alg" or "key_ops" */
 static ngx_flag_t
-ngx_http_auth_jwt_key_is_limited_to_enc(nxe_json_t *jwk)
+ngx_http_auth_jwt_jwk_is_enc_only(nxe_json_t *jwk)
 {
     size_t i, n;
-    ngx_str_t alg, op;
+    ngx_str_t use, alg, op;
     nxe_json_t *ops;
 
+    if (jwk == NULL || nxe_json_type(jwk) != NXE_JSON_OBJECT) {
+        return 0;
+    }
+
+    if (nxe_json_object_get(jwk, "use") != NULL) {
+        return nxe_json_string(nxe_json_object_get(jwk, "use"), &use) == NGX_OK
+               && ngx_http_auth_jwt_str_eq(&use, "enc");
+    }
+
     if (nxe_json_string(nxe_json_object_get(jwk, "alg"), &alg) == NGX_OK
-        && (ngx_http_auth_jwt_key_is_jwe_alg(&alg)
-            || ngx_http_auth_jwt_key_is_unsupported_alg(&alg)))
+        && (ngx_http_auth_jwt_alg_is_jwe(&alg)
+            || ngx_http_auth_jwt_alg_is_unsupported_jwe(&alg)))
     {
         return 1;
     }
@@ -621,7 +601,7 @@ ngx_http_auth_jwt_key_is_limited_to_enc(nxe_json_t *jwk)
     n = nxe_json_array_size(ops);
     for (i = 0; i < n; i++) {
         if (nxe_json_string(nxe_json_array_get(ops, i), &op) == NGX_OK
-            && op.len == 6 && ngx_strncmp(op.data, "verify", 6) == 0)
+            && ngx_http_auth_jwt_str_eq(&op, "verify"))
         {
             return 0;
         }
@@ -630,99 +610,111 @@ ngx_http_auth_jwt_key_is_limited_to_enc(nxe_json_t *jwk)
     return 1;
 }
 
-/*
- * Whether the JWKS holds secret material that is meant for decryption: its
- * rejection reasons are worth logging, unlike those of a verification-only
- * document.
- */
+/* whether a JWK holds secret material that is meant for decryption */
 static ngx_flag_t
-ngx_http_auth_jwt_key_wants_enc(const ngx_str_t *buf)
+ngx_http_auth_jwt_jwk_wants_enc(nxe_json_t *jwk)
 {
-    size_t i, n;
-    ngx_str_t doc, use, alg;
-    nxe_json_t *json, *keys, *jwk;
-    ngx_flag_t found = 0;
+    ngx_str_t use, alg;
 
-    doc = *buf;
+    if (nxe_json_string(nxe_json_object_get(jwk, "use"), &use) == NGX_OK) {
+        /* a public key published for encryption cannot decrypt */
+        return ngx_http_auth_jwt_str_eq(&use, "enc")
+               && (nxe_json_object_get(jwk, "d") != NULL
+                   || nxe_json_object_get(jwk, "k") != NULL);
+    }
 
-    json = nxe_json_parse(&doc, NULL);
-    if (json == NULL) {
+    if (nxe_json_string(nxe_json_object_get(jwk, "alg"), &alg) == NGX_OK
+        && !ngx_http_auth_jwt_alg_is_jwe(&alg))
+    {
         return 0;
     }
 
-    keys = nxe_json_object_get(json, "keys");
-    n = nxe_json_array_size(keys);
-
-    for (i = 0; i < n && !found; i++) {
-        jwk = nxe_json_array_get(keys, i);
-
-        if (nxe_json_string(nxe_json_object_get(jwk, "use"), &use) == NGX_OK) {
-            if (use.len != 3 || ngx_strncmp(use.data, "enc", 3) != 0) {
-                continue;
-            }
-
-            /* a public key published for encryption cannot decrypt */
-            found = nxe_json_object_get(jwk, "d") != NULL
-                    || nxe_json_object_get(jwk, "k") != NULL;
-        } else {
-            if (nxe_json_string(nxe_json_object_get(jwk, "alg"), &alg)
-                == NGX_OK
-                && !ngx_http_auth_jwt_key_is_jwe_alg(&alg))
-            {
-                continue;
-            }
-
-            /* a private key without "use" */
-            found = nxe_json_object_get(jwk, "d") != NULL;
-        }
-    }
-
-    nxe_json_free(json);
-
-    return found;
+    /* a private key without "use" */
+    return nxe_json_object_get(jwk, "d") != NULL;
 }
 
 /*
- * Whether every key of the JWKS is limited to decryption by "use", "alg" or
- * "key_ops".  Such a document is not expected to yield any verification key.
+ * The library's reason for skipping an oct key does not name the key and can
+ * be muted.  Only use="enc" is reported: without "use" the key may be an
+ * HMAC verification key, which needs no "alg".
  */
-static ngx_flag_t
-ngx_http_auth_jwt_key_is_enc_only(const ngx_str_t *buf)
+static void
+ngx_http_auth_jwt_jwk_warn_no_alg(nxe_json_t *jwk, ngx_log_t *log)
+{
+    ngx_str_t kty, use, kid;
+
+    if (nxe_json_object_get(jwk, "alg") != NULL
+        || nxe_json_string(nxe_json_object_get(jwk, "kty"), &kty) != NGX_OK
+        || nxe_json_string(nxe_json_object_get(jwk, "use"), &use) != NGX_OK
+        || !ngx_http_auth_jwt_str_eq(&kty, "oct")
+        || !ngx_http_auth_jwt_str_eq(&use, "enc"))
+    {
+        return;
+    }
+
+    if (nxe_json_string(nxe_json_object_get(jwk, "kid"), &kid) != NGX_OK) {
+        ngx_str_null(&kid);
+    }
+
+    ngx_log_error(NGX_LOG_WARN, log, 0,
+                  "auth_jwt: oct key (kid \"%V\") without \"alg\""
+                  " cannot be used for decryption", &kid);
+}
+
+/* what the module needs to know about a JWKS beyond what the parsers tell */
+typedef struct {
+    nxe_json_t *keys;           /* of the parsed document, owned by `json` */
+    nxe_json_t *json;
+    ngx_flag_t  wants_enc;      /* some key is secret material to decrypt */
+    ngx_flag_t  enc_only;       /* no key is expected to verify */
+} ngx_http_auth_jwt_jwks_scan_t;
+
+/* an unreadable document leaves every member zero */
+static void
+ngx_http_auth_jwt_jwks_scan(const ngx_str_t *buf,
+    ngx_http_auth_jwt_jwks_scan_t *scan)
 {
     size_t i, n;
-    ngx_str_t doc, use;
-    nxe_json_t *json, *keys, *jwk;
-    ngx_flag_t enc_only;
+    ngx_str_t doc;
+    nxe_json_t *jwk;
+
+    ngx_memzero(scan, sizeof(*scan));
 
     doc = *buf;
 
-    json = nxe_json_parse(&doc, NULL);
-    if (json == NULL) {
-        return 0;
+    scan->json = nxe_json_parse(&doc, NULL);
+    if (scan->json == NULL) {
+        return;
     }
 
-    keys = nxe_json_object_get(json, "keys");
-    n = nxe_json_array_size(keys);
-    enc_only = n > 0;
+    scan->keys = nxe_json_object_get(scan->json, "keys");
+    n = nxe_json_array_size(scan->keys);
+    scan->enc_only = n > 0;
 
-    for (i = 0; i < n && enc_only; i++) {
-        jwk = nxe_json_array_get(keys, i);
+    for (i = 0; i < n; i++) {
+        jwk = nxe_json_array_get(scan->keys, i);
 
-        if (jwk == NULL || nxe_json_type(jwk) != NXE_JSON_OBJECT) {
-            enc_only = 0;
-        } else if (nxe_json_object_get(jwk, "use") == NULL) {
-            enc_only = ngx_http_auth_jwt_key_is_limited_to_enc(jwk);
-        } else {
-            enc_only = nxe_json_string(nxe_json_object_get(jwk, "use"), &use)
-                       == NGX_OK
-                       && use.len == 3
-                       && ngx_strncmp(use.data, "enc", 3) == 0;
-        }
+        scan->wants_enc |= ngx_http_auth_jwt_jwk_wants_enc(jwk);
+        scan->enc_only &= ngx_http_auth_jwt_jwk_is_enc_only(jwk);
+    }
+}
+
+static void
+ngx_http_auth_jwt_jwks_warn_no_alg(const ngx_http_auth_jwt_jwks_scan_t *scan,
+    ngx_log_t *log)
+{
+    size_t i, n;
+
+    if (log == NULL || scan->json == NULL) {
+        return;
     }
 
-    nxe_json_free(json);
+    n = nxe_json_array_size(scan->keys);
 
-    return enc_only;
+    for (i = 0; i < n; i++) {
+        ngx_http_auth_jwt_jwk_warn_no_alg(nxe_json_array_get(scan->keys, i),
+                                          log);
+    }
 }
 
 /*
@@ -762,6 +754,8 @@ ngx_http_auth_jwt_key_parse(ngx_pool_t *pool, const ngx_str_t *buf,
     const int is_jwks, const ngx_uint_t need, nxe_jwx_jwks_t **sig,
     nxe_jwx_jwks_t **enc)
 {
+    ngx_http_auth_jwt_jwks_scan_t scan;
+
     *sig = NULL;
     *enc = NULL;
 
@@ -772,22 +766,28 @@ ngx_http_auth_jwt_key_parse(ngx_pool_t *pool, const ngx_str_t *buf,
         return *sig == NULL;
     }
 
+    ngx_memzero(&scan, sizeof(scan));
+
     if (need & NGX_HTTP_AUTH_JWT_KEY_ENC) {
+        ngx_http_auth_jwt_jwks_scan(buf, &scan);
+
         /* a verification-only document has nothing to decrypt with */
         *enc = ngx_http_auth_jwt_key_parse_jwks(
             nxe_jwx_jwks_parse_enc, buf, pool,
-            (need & NGX_HTTP_AUTH_JWT_KEY_SIG)
-            && !ngx_http_auth_jwt_key_wants_enc(buf));
+            (need & NGX_HTTP_AUTH_JWT_KEY_SIG) && !scan.wants_enc);
 
-        ngx_http_auth_jwt_key_warn_no_alg(pool, buf);
+        ngx_http_auth_jwt_jwks_warn_no_alg(&scan, pool->log);
     }
 
     if (need & NGX_HTTP_AUTH_JWT_KEY_SIG) {
         /* a decryption-only document has nothing to verify with.  Without
          * a usable decryption key, this parser is left to report the reason */
         *sig = ngx_http_auth_jwt_key_parse_jwks(
-            nxe_jwx_jwks_parse, buf, pool,
-            *enc != NULL && ngx_http_auth_jwt_key_is_enc_only(buf));
+            nxe_jwx_jwks_parse, buf, pool, *enc != NULL && scan.enc_only);
+    }
+
+    if (scan.json != NULL) {
+        nxe_json_free(scan.json);
     }
 
     return *sig == NULL && *enc == NULL;
@@ -802,7 +802,6 @@ ngx_http_auth_jwt_key_import_file(ngx_pool_t *pool,
     ngx_file_info_t fi;
     ngx_fd_t fd;
     ssize_t n;
-    nxe_jwx_jwks_t *jwks, *enc;
     int rc = 1;
 
     if (path == NULL) {
@@ -837,30 +836,14 @@ ngx_http_auth_jwt_key_import_file(ngx_pool_t *pool,
     ngx_close_file(fd);
 
     if (n >= 0 && (size_t) n == contents.len) {
-        rc = ngx_http_auth_jwt_key_parse(pool, &contents, is_jwks, need,
-                                         &jwks, &enc);
+        rc = ngx_http_auth_jwt_key_import_string(pool, keystore,
+                                                 (char *) contents.data,
+                                                 contents.len, is_jwks, need);
     }
 
     /* the file may hold private or shared keys, and the parsed keys do not
      * refer to this buffer */
     OPENSSL_cleanse(contents.data, contents.len);
-
-    if (rc != 0) {
-        return 1;
-    }
-
-    rc = 1;
-
-    if (*keystore == NULL) {
-        *keystore = ngx_http_auth_jwt_keystore_create(pool);
-        if (*keystore == NULL) {
-            return 1;
-        }
-    }
-
-    if (ngx_http_auth_jwt_keystore_add(*keystore, jwks, enc) == NGX_OK) {
-        rc = 0;
-    }
 
     return rc;
 }
@@ -1215,7 +1198,7 @@ ngx_http_auth_jwt_key_import_string(ngx_pool_t *pool,
     const int is_jwks, const ngx_uint_t need)
 {
     ngx_str_t buf;
-    nxe_jwx_jwks_t *jwks, *enc;
+    nxe_jwx_jwks_t *sig, *enc;
 
     if (input == NULL) {
         return 1;
@@ -1224,7 +1207,7 @@ ngx_http_auth_jwt_key_import_string(ngx_pool_t *pool,
     buf.data = (u_char *) input;
     buf.len = (len > 0) ? len : ngx_strlen(input);
 
-    if (ngx_http_auth_jwt_key_parse(pool, &buf, is_jwks, need, &jwks,
+    if (ngx_http_auth_jwt_key_parse(pool, &buf, is_jwks, need, &sig,
                                     &enc) != 0)
     {
         return 1;
@@ -1237,7 +1220,7 @@ ngx_http_auth_jwt_key_import_string(ngx_pool_t *pool,
         }
     }
 
-    if (ngx_http_auth_jwt_keystore_add(*keystore, jwks, enc) != NGX_OK) {
+    if (ngx_http_auth_jwt_keystore_add(*keystore, sig, enc) != NGX_OK) {
         return 1;
     }
 
@@ -1274,6 +1257,20 @@ typedef enum {
     NGX_HTTP_AUTH_JWT_VARIABLE_CLAIMS
 } ngx_http_auth_jwt_variable_find_t;
 
+/*
+ * Copy, turning CR/LF into spaces: a value from a token must not be able to
+ * split a header it is copied into.  dst may be src.
+ */
+static void
+ngx_http_auth_jwt_blank_crlf(u_char *dst, const u_char *src, size_t len)
+{
+    size_t i;
+
+    for (i = 0; i < len; i++) {
+        dst[i] = (src[i] == CR || src[i] == LF) ? ' ' : src[i];
+    }
+}
+
 static ngx_int_t
 ngx_http_auth_jwt_variable_find(ngx_http_request_t *r,
     ngx_http_variable_value_t *v,
@@ -1282,7 +1279,7 @@ ngx_http_auth_jwt_variable_find(ngx_http_request_t *r,
 {
     char *str = NULL, *prefix = NULL;
     const char *value;
-    size_t i, len, prefix_len;
+    size_t len, prefix_len;
     u_char *data, *key = NULL, *var;
     ngx_http_auth_jwt_ctx_t *ctx;
     ngx_http_auth_jwt_loc_conf_t *cf;
@@ -1340,7 +1337,7 @@ ngx_http_auth_jwt_variable_find(ngx_http_request_t *r,
     value = (*jwt_get)(ctx->jwt, (char *) key,
                        cf->nested.delimiter, cf->nested.quote);
     if (value == NULL) {
-        size_t t;
+        size_t i, t;
 
         str = (*jwt_get_json)(ctx->jwt, (char *) key,
                               cf->nested.delimiter, cf->nested.quote,
@@ -1374,10 +1371,7 @@ ngx_http_auth_jwt_variable_find(ngx_http_request_t *r,
     if (data == NULL) {
         return NGX_ERROR;
     }
-    /* a claim must not be able to split a header it is copied into */
-    for (i = 0; i < len; i++) {
-        data[i] = (value[i] == CR || value[i] == LF) ? ' ' : value[i];
-    }
+    ngx_http_auth_jwt_blank_crlf(data, (const u_char *) value, len);
 
     v->data = data;
     v->len = len;
@@ -2781,7 +2775,7 @@ ngx_http_auth_jwt_key_gen_use(ngx_http_request_t *r,
     *slot = gen;
 
     /* the pin must exist before the keys become reachable from the keystore */
-    if (ngx_http_auth_jwt_keystore_add(ctx->keys, gen->jwks, gen->enc)
+    if (ngx_http_auth_jwt_keystore_add(ctx->keys, gen->sig, gen->enc)
         != NGX_OK)
     {
         ctx->gens->nelts--;
@@ -2813,7 +2807,7 @@ ngx_http_auth_jwt_gens_has_kid(const ngx_http_auth_jwt_ctx_t *ctx,
     gens = ctx->gens->elts;
 
     for (g = 0; g < ctx->gens->nelts; g++) {
-        if (nxe_jwx_jwks_has_kid(enc ? gens[g]->enc : gens[g]->jwks, kid)) {
+        if (nxe_jwx_jwks_has_kid(enc ? gens[g]->enc : gens[g]->sig, kid)) {
             return 1;
         }
     }
@@ -2888,7 +2882,7 @@ ngx_http_auth_jwt_key_cache_store(ngx_http_auth_jwt_key_request_t *kr,
     ngx_http_auth_jwt_key_gen_t *gen, *old;
     ngx_pool_t *pool;
     ngx_str_t buf;
-    nxe_jwx_jwks_t *jwks, *enc;
+    nxe_jwx_jwks_t *sig, *enc;
     ngx_uint_t need;
     ngx_flag_t usable;
 
@@ -2905,19 +2899,9 @@ ngx_http_auth_jwt_key_cache_store(ngx_http_auth_jwt_key_request_t *kr,
     pool->log = log;
     /* the slot is shared by locations of every type, so keep both keysets */
     (void) ngx_http_auth_jwt_key_parse(pool, &buf, kr->jwks,
-                                       NGX_HTTP_AUTH_JWT_KEY_SIG
-                                       | NGX_HTTP_AUTH_JWT_KEY_ENC,
-                                       &jwks, &enc);
+                                       NGX_HTTP_AUTH_JWT_KEY_ANY,
+                                       &sig, &enc);
     pool->log = ngx_cycle->log;
-
-    /* an empty set would replace working keys and reject every token until
-     * it expires */
-    if (jwks != NULL && nxe_jwx_jwks_count(jwks) == 0) {
-        jwks = NULL;
-    }
-    if (enc != NULL && nxe_jwx_jwks_count(enc) == 0) {
-        enc = NULL;
-    }
 
     need = ngx_http_auth_jwt_key_need(kr->ctx->conf->type);
 
@@ -2925,14 +2909,12 @@ ngx_http_auth_jwt_key_cache_store(ngx_http_auth_jwt_key_request_t *kr,
      * one lacking a kind the unexpired cache holds, even if this location
      * does not use it: locations of other types share the slot.  Expired keys
      * are not worth keeping */
-    usable = ((need & NGX_HTTP_AUTH_JWT_KEY_SIG) && jwks != NULL)
+    usable = ((need & NGX_HTTP_AUTH_JWT_KEY_SIG) && sig != NULL)
              || ((need & NGX_HTTP_AUTH_JWT_KEY_ENC) && enc != NULL);
 
-    if (ngx_http_auth_jwt_key_cache_fresh(cache, kr->ttl)
-        && ((cache->gen->jwks != NULL && jwks == NULL)
-            || (cache->gen->enc != NULL && enc == NULL)))
-    {
-        usable = 0;
+    if (usable && ngx_http_auth_jwt_key_cache_fresh(cache, kr->ttl)) {
+        usable = (cache->gen->sig == NULL || sig != NULL)
+                 && (cache->gen->enc == NULL || enc != NULL);
     }
 
     gen = usable
@@ -2943,7 +2925,7 @@ ngx_http_auth_jwt_key_cache_store(ngx_http_auth_jwt_key_request_t *kr,
     }
 
     gen->pool = pool;
-    gen->jwks = jwks;
+    gen->sig = sig;
     gen->enc = enc;
 
     /* a response overtaken by a newer fetch serves only its own request */
@@ -3059,6 +3041,9 @@ ngx_http_auth_jwt_key_request_handler(ngx_http_request_t *r,
         }
     } else {
         size_t len = 0;
+        ngx_uint_t need;
+
+        need = ngx_http_auth_jwt_key_need(key_request->ctx->conf->type);
 
         if (b != NULL) {
             len = b->last - b->pos;
@@ -3069,9 +3054,7 @@ ngx_http_auth_jwt_key_request_handler(ngx_http_request_t *r,
                                                    &key_request->ctx->keys,
                                                    (char *) b->pos, len,
                                                    key_request->jwks,
-                                                   ngx_http_auth_jwt_key_need(
-                                                       key_request->ctx->conf
-                                                       ->type)) != 0)
+                                                   need) != 0)
         {
             ngx_log_error(NGX_LOG_ERR, r->connection->log, 0,
                           "auth_jwt: failed to load %s: \"%V\"",
@@ -3098,7 +3081,7 @@ ngx_http_auth_jwt_missing_key_kinds(const ngx_http_auth_jwt_loc_conf_t *cf,
     missing = ngx_http_auth_jwt_key_need(cf->type);
 
     if (!cf->validate.sig
-        || ngx_http_auth_jwt_keystore_count(ctx->keys) > 0)
+        || ngx_http_auth_jwt_keystore_count_sig(ctx->keys) > 0)
     {
         missing &= ~NGX_HTTP_AUTH_JWT_KEY_SIG;
     }
@@ -3121,7 +3104,7 @@ ngx_http_auth_jwt_missing_key_kinds(const ngx_http_auth_jwt_loc_conf_t *cf,
             continue;
         }
 
-        if (cache->gen->jwks != NULL) {
+        if (cache->gen->sig != NULL) {
             missing &= ~NGX_HTTP_AUTH_JWT_KEY_SIG;
         }
         if (cache->gen->enc != NULL) {
@@ -3159,7 +3142,7 @@ ngx_http_auth_jwt_load_keys(ngx_http_request_t *r,
             ngx_http_auth_jwt_key_gen_t **gens = ctx->gens->elts;
 
             for (g = 0; g < ctx->gens->nelts; g++) {
-                ngx_http_auth_jwt_keystore_remove(ctx->keys, gens[g]->jwks,
+                ngx_http_auth_jwt_keystore_remove(ctx->keys, gens[g]->sig,
                                                   gens[g]->enc);
             }
             ctx->gens->nelts = 0;
@@ -3185,7 +3168,7 @@ ngx_http_auth_jwt_load_keys(ngx_http_request_t *r,
     }
 
     if (!refresh && cf->key.files != NULL) {
-        ngx_uint_t i;
+        ngx_uint_t i, need;
         ngx_http_auth_jwt_key_file_t *key_file;
 
         key_file = cf->key.files->elts;
@@ -3208,10 +3191,10 @@ ngx_http_auth_jwt_load_keys(ngx_http_request_t *r,
                 continue;
             }
 
+            need = ngx_http_auth_jwt_key_need(cf->type);
+
             if (ngx_http_auth_jwt_key_import_file(r->pool, &ctx->keys, file,
-                                                  key_file[i].jwks,
-                                                  ngx_http_auth_jwt_key_need(
-                                                      cf->type)) != 0)
+                                                  key_file[i].jwks, need) != 0)
             {
                 ngx_log_error(NGX_LOG_ERR, r->connection->log, 0,
                               "auth_jwt: failed to load %s file: \"%s\"",
@@ -3270,9 +3253,7 @@ ngx_http_auth_jwt_load_keys(ngx_http_request_t *r,
                  * response, so an entry that could supply a missing kind is
                  * fetched again, no more often than the refresh interval.
                  * A keyval source never yields decryption keys */
-                yields = key_request[i].jwks
-                         ? NGX_HTTP_AUTH_JWT_KEY_SIG
-                         | NGX_HTTP_AUTH_JWT_KEY_ENC
+                yields = key_request[i].jwks ? NGX_HTTP_AUTH_JWT_KEY_ANY
                          : NGX_HTTP_AUTH_JWT_KEY_SIG;
                 refetch = (missing & yields)
                           && ngx_http_auth_jwt_key_cache_refresh_due(cache);
@@ -3609,8 +3590,8 @@ ngx_http_auth_jwt_validate_requirement(ngx_http_request_t *r,
                               "auth_jwt: rejected due to %s %s requirement"
                               ": \"%s\" is not \"%s\" \"%V\"",
                               requirement[i].name, requirement_type,
-                              cf->type == NGX_HTTP_AUTH_JWT_TYPE_SIGNED
-                              ? jwt_value : "(hidden)",
+                              ngx_http_auth_jwt_is_confidential(cf)
+                              ? "(hidden)" : jwt_value,
                               requirement[i].operator, &value);
                 nxe_json_free(jwt_value_json);
                 nxe_json_free(expected_json);
@@ -3627,9 +3608,7 @@ ngx_http_auth_jwt_validate_requirement(ngx_http_request_t *r,
                 ngx_flag_t none;
 
                 none = *algorithm != NULL
-                       && (*algorithm)->len == sizeof("none") - 1
-                       && ngx_strncmp((*algorithm)->data, "none",
-                                      (*algorithm)->len) == 0;
+                       && ngx_http_auth_jwt_str_eq(*algorithm, "none");
 
                 // NOTE: allow NONE algorithm when passing alg requirements,
                 // but only for signed: anyone holding the public encryption
@@ -3651,24 +3630,27 @@ ngx_http_auth_jwt_validate_requirement(ngx_http_request_t *r,
     return NGX_OK;
 }
 
-/* token rejection is always NGX_DECLINED; NGX_ERROR is an internal failure */
+/*
+ * With `jwx` the plaintext must be a claims set, which is parsed into it.
+ * Token rejection is always NGX_DECLINED; NGX_ERROR is an internal failure.
+ */
 static ngx_int_t
 ngx_http_auth_jwt_keystore_decrypt(ngx_http_auth_jwt_keystore_t *ks,
-    const ngx_str_t *token, ngx_pool_t *pool, ngx_flag_t as_claims,
-    nxe_jwx_token_t **jwx, ngx_str_t *plain)
+    const ngx_str_t *token, ngx_pool_t *pool, nxe_jwx_token_t **jwx,
+    ngx_str_t *plain)
 {
     ngx_uint_t i;
     ngx_int_t rc;
     nxe_jwx_jwks_t **slot;
 
-    if (ks == NULL || ks->enckeysets == NULL) {
+    if (ks == NULL || ks->enc == NULL) {
         return NGX_DECLINED;
     }
 
-    slot = ks->enckeysets->elts;
+    slot = ks->enc->elts;
 
-    for (i = 0; i < ks->enckeysets->nelts; i++) {
-        if (as_claims) {
+    for (i = 0; i < ks->enc->nelts; i++) {
+        if (jwx != NULL) {
             rc = nxe_jwx_jwe_decode(token, slot[i], pool, jwx, plain);
         } else {
             rc = nxe_jwx_jwe_decrypt(token, slot[i], pool, plain);
@@ -3683,6 +3665,114 @@ ngx_http_auth_jwt_keystore_decrypt(ngx_http_auth_jwt_keystore_t *ks,
 }
 
 /*
+ * Borrow the parsed header / payload trees from nxe_jwx_token.  The token
+ * (and its JSON trees) live until the request pool is destroyed, so no
+ * separate cleanup hook is needed.
+ */
+static ngx_auth_jwt_t *
+ngx_http_auth_jwt_create_jwt(ngx_pool_t *pool, nxe_jwx_token_t *jwx)
+{
+    ngx_auth_jwt_t *jwt;
+
+    jwt = ngx_pcalloc(pool, sizeof(ngx_auth_jwt_t));
+    if (jwt == NULL) {
+        return NULL;
+    }
+
+    jwt->headers = nxe_jwx_token_header(jwx);
+    if (jwt->headers == NULL || !nxe_json_is_object(jwt->headers)) {
+        return NULL;
+    }
+
+    jwt->payload = nxe_jwx_token_payload(jwx);
+    if (jwt->payload == NULL || !nxe_json_is_object(jwt->payload)) {
+        return NULL;
+    }
+
+    return jwt;
+}
+
+static ngx_int_t
+ngx_http_auth_jwt_open_encrypted(ngx_http_request_t *r,
+    ngx_http_auth_jwt_ctx_t *ctx, const ngx_str_t *token)
+{
+    ngx_str_t plain;
+
+    if (ngx_http_auth_jwt_keystore_decrypt(ctx->keys, token, r->pool,
+                                           &ctx->jwx_token, &plain) != NGX_OK)
+    {
+        ngx_log_error(NGX_LOG_INFO, r->connection->log, 0,
+                      "auth_jwt: rejected due to failed to decrypt jwe token");
+        return NGX_ERROR;
+    }
+
+    ctx->jwt = ngx_http_auth_jwt_create_jwt(r->pool, ctx->jwx_token);
+    if (ctx->jwt == NULL) {
+        return NGX_ERROR;
+    }
+
+    /* raw CR/LF can only be JSON whitespace here, and would otherwise reach
+     * headers through $jwt_payload */
+    ngx_http_auth_jwt_blank_crlf(plain.data, plain.data, plain.len);
+    ctx->payload = plain;
+
+    return NGX_OK;
+}
+
+/* whether only characters of a compact serialized JWS appear */
+static ngx_flag_t
+ngx_http_auth_jwt_is_compact_jws_text(const ngx_str_t *text)
+{
+    size_t i;
+    u_char c;
+
+    for (i = 0; i < text->len; i++) {
+        c = text->data[i];
+
+        if (!(c >= 'A' && c <= 'Z') && !(c >= 'a' && c <= 'z')
+            && !(c >= '0' && c <= '9')
+            && c != '-' && c != '_' && c != '.')
+        {
+            return 0;
+        }
+    }
+
+    return 1;
+}
+
+static ngx_int_t
+ngx_http_auth_jwt_open_nested(ngx_http_request_t *r,
+    ngx_http_auth_jwt_ctx_t *ctx, const ngx_str_t *token)
+{
+    ngx_str_t plain;
+
+    if (ngx_http_auth_jwt_keystore_decrypt(ctx->keys, token, r->pool,
+                                           NULL, &plain) != NGX_OK)
+    {
+        ngx_log_error(NGX_LOG_INFO, r->connection->log, 0,
+                      "auth_jwt: rejected due to failed to decrypt jwe token");
+        return NGX_ERROR;
+    }
+
+    /* base64url decoding stops at '=', so trailing bytes would still verify
+     * and reach headers through $jwt_payload */
+    if (!ngx_http_auth_jwt_is_compact_jws_text(&plain)
+        || ngx_http_auth_jwt_decode_token(r, plain.data, plain.len,
+                                          &ctx->jwx_token, &ctx->jwt)
+        != NGX_OK)
+    {
+        ngx_log_error(NGX_LOG_INFO, r->connection->log, 0,
+                      "auth_jwt: rejected due to the nested payload is not"
+                      " a JWT");
+        return NGX_ERROR;
+    }
+
+    ctx->payload = plain;
+
+    return NGX_OK;
+}
+
+/*
  * Turn the presented token into ctx->jwx_token / ctx->jwt.  A signed token
  * is parsed before the keys are loaded; an encrypted or nested one needs
  * the decryption keys first.
@@ -3691,9 +3781,7 @@ static ngx_int_t
 ngx_http_auth_jwt_open_token(ngx_http_request_t *r,
     ngx_http_auth_jwt_loc_conf_t *cf, ngx_http_auth_jwt_ctx_t *ctx)
 {
-    ngx_str_t token, plain;
-    ngx_int_t rc;
-    size_t i;
+    ngx_str_t token;
 
     /* a signed token still unparsed here already failed to parse, and must
      * not fall through to decryption */
@@ -3712,66 +3800,9 @@ ngx_http_auth_jwt_open_token(ngx_http_request_t *r,
         return NGX_ERROR;
     }
 
-    if (cf->type == NGX_HTTP_AUTH_JWT_TYPE_ENCRYPTED) {
-        rc = ngx_http_auth_jwt_keystore_decrypt(ctx->keys, &token, r->pool, 1,
-                                                &ctx->jwx_token, &plain);
-        if (rc == NGX_OK) {
-            ngx_auth_jwt_t *jwt = ngx_pcalloc(r->pool, sizeof(*jwt));
-
-            if (jwt == NULL) {
-                return NGX_ERROR;
-            }
-            jwt->headers = nxe_jwx_token_header(ctx->jwx_token);
-            jwt->payload = nxe_jwx_token_payload(ctx->jwx_token);
-            ctx->jwt = jwt;
-
-            /* raw CR/LF can only be JSON whitespace here, and would
-             * otherwise reach headers through $jwt_payload */
-            for (i = 0; i < plain.len; i++) {
-                if (plain.data[i] == CR || plain.data[i] == LF) {
-                    plain.data[i] = ' ';
-                }
-            }
-            ctx->payload = plain;
-        }
-    } else {
-        rc = ngx_http_auth_jwt_keystore_decrypt(ctx->keys, &token, r->pool, 0,
-                                                NULL, &plain);
-        if (rc == NGX_OK) {
-            /* base64url decoding stops at '=', so trailing bytes would still
-             * verify and reach headers through $jwt_payload */
-            for (i = 0; i < plain.len; i++) {
-                u_char c = plain.data[i];
-
-                if (!(c >= 'A' && c <= 'Z') && !(c >= 'a' && c <= 'z')
-                    && !(c >= '0' && c <= '9')
-                    && c != '-' && c != '_' && c != '.')
-                {
-                    break;
-                }
-            }
-
-            if (i != plain.len
-                || ngx_http_auth_jwt_decode_token(r, plain.data, plain.len,
-                                                  &ctx->jwx_token, &ctx->jwt)
-                != NGX_OK)
-            {
-                ngx_log_error(NGX_LOG_INFO, r->connection->log, 0,
-                              "auth_jwt: rejected due to the nested payload"
-                              " is not a JWT");
-                return NGX_ERROR;
-            }
-            ctx->payload = plain;
-        }
-    }
-
-    if (rc != NGX_OK) {
-        ngx_log_error(NGX_LOG_INFO, r->connection->log, 0,
-                      "auth_jwt: rejected due to failed to decrypt jwe token");
-        return NGX_ERROR;
-    }
-
-    return NGX_OK;
+    return cf->type == NGX_HTTP_AUTH_JWT_TYPE_ENCRYPTED
+           ? ngx_http_auth_jwt_open_encrypted(r, ctx, &token)
+           : ngx_http_auth_jwt_open_nested(r, ctx, &token);
 }
 
 /*
@@ -3901,20 +3932,20 @@ ngx_http_auth_jwt_validate(ngx_http_request_t *r,
         return NGX_ERROR;
     }
 
-    /* Snapshot the configured validation flags into request scope.  The
-     * requirement checks below may relax sig/exp verification when a
-     * matching requirement is met, but those relaxations must stay local
-     * to this request: writing back into the shared loc_conf would carry
-     * over to every later request on this worker. */
-    /* an encrypted token has no signature to verify.  The JWE authentication
-     * tag only protects integrity and does not authenticate the issuer */
+    /*
+     * The requirement checks below may relax the sig / exp verification, so
+     * the flags are copied to the request: writing back into the shared
+     * loc_conf would carry over to every later request on this worker.
+     * An encrypted token has no signature to verify.  The JWE authentication
+     * tag only protects integrity and does not authenticate the issuer.
+     */
     ctx->validate.sig = cf->validate.sig
                         && cf->type != NGX_HTTP_AUTH_JWT_TYPE_ENCRYPTED;
     ctx->validate.exp = cf->validate.exp;
 
     /* nxe_jwx_token_alg / _kid return ngx_str_t whose data is not
      * documented as NUL-terminated; keep the values as ngx_str_t * and
-     * compare with length-aware helpers (issue #021). */
+     * compare with length-aware helpers. */
     algorithm = nxe_jwx_token_alg(ctx->jwx_token);
 
     if (cf->revocation.subs != NULL) {
@@ -3939,7 +3970,7 @@ ngx_http_auth_jwt_validate(ngx_http_request_t *r,
             if (value != NULL) {
                 ngx_str_t *msg;
 
-                if (cf->type != NGX_HTTP_AUTH_JWT_TYPE_SIGNED) {
+                if (ngx_http_auth_jwt_is_confidential(cf)) {
                     ngx_log_error(NGX_LOG_INFO, r->connection->log, 0,
                                   "auth_jwt: rejected due to sub in revocation"
                                   " list: sub=\"(hidden)\"");
@@ -4013,7 +4044,7 @@ ngx_http_auth_jwt_validate(ngx_http_request_t *r,
         now = ngx_time();
 
         if (now >= exp + cf->leeway) {
-            if (cf->type == NGX_HTTP_AUTH_JWT_TYPE_SIGNED) {
+            if (!ngx_http_auth_jwt_is_confidential(cf)) {
                 ngx_log_error(NGX_LOG_INFO, r->connection->log, 0,
                               "auth_jwt: rejected due to token expired"
                               ": exp=%l: greater than expected=%l actual=%l",
@@ -4039,10 +4070,7 @@ ngx_http_auth_jwt_validate(ngx_http_request_t *r,
     }
 
     /* rejected none algorithm */
-    if (algorithm != NULL
-        && algorithm->len == sizeof("none") - 1
-        && ngx_strncmp(algorithm->data, "none", algorithm->len) == 0)
-    {
+    if (algorithm != NULL && ngx_http_auth_jwt_str_eq(algorithm, "none")) {
         ngx_log_error(NGX_LOG_INFO, r->connection->log, 0,
                       "auth_jwt: rejected due to none algorithm");
         return NGX_ERROR;
@@ -4061,7 +4089,7 @@ ngx_http_auth_jwt_validate(ngx_http_request_t *r,
         return rc;
     }
 
-    if (!ctx->keys || ngx_http_auth_jwt_keystore_count(ctx->keys) == 0) {
+    if (!ctx->keys || ngx_http_auth_jwt_keystore_count_sig(ctx->keys) == 0) {
         ngx_log_error(NGX_LOG_INFO, r->connection->log, 0,
                       "auth_jwt: rejected due to without signature key");
         return NGX_ERROR;
@@ -4126,6 +4154,7 @@ ngx_http_auth_jwt_handler(ngx_http_request_t *r, ngx_int_t phase)
     ngx_str_t var = ngx_string("");
     ngx_int_t rc;
     size_t i, dots;
+    ngx_flag_t parsable;
 
     cf = ngx_http_get_module_loc_conf(r, ngx_http_auth_jwt_module);
 
@@ -4219,30 +4248,26 @@ ngx_http_auth_jwt_handler(ngx_http_request_t *r, ngx_int_t phase)
     }
     ctx->token_len = var.len;
 
-    /* parse jwt token */
-    if (cf->type == NGX_HTTP_AUTH_JWT_TYPE_SIGNED
-        && (ngx_http_auth_jwt_decode_token(r, ctx->token, ctx->token_len,
-                                           &ctx->jwx_token, &ctx->jwt)
-            != NGX_OK
-            || ctx->jwt == NULL))
-    {
-        ngx_log_error(NGX_LOG_INFO, r->connection->log, 0,
-                      "auth_jwt: failed to parse jwt token");
-        return ngx_http_auth_jwt_http_error();
-    }
-
-    /* a JWE has five segments; reject anything else before fetching keys */
-    if (cf->type != NGX_HTTP_AUTH_JWT_TYPE_SIGNED) {
+    /* parse a signed token now; reject anything that cannot be a JWE, which
+     * has five segments, before fetching keys */
+    if (cf->type == NGX_HTTP_AUTH_JWT_TYPE_SIGNED) {
+        parsable = ngx_http_auth_jwt_decode_token(r, ctx->token,
+                                                  ctx->token_len,
+                                                  &ctx->jwx_token, &ctx->jwt)
+                   == NGX_OK;
+    } else {
         for (i = 0, dots = 0; i < ctx->token_len; i++) {
             if (ctx->token[i] == '.') {
                 dots++;
             }
         }
-        if (dots != 4) {
-            ngx_log_error(NGX_LOG_INFO, r->connection->log, 0,
-                          "auth_jwt: failed to parse jwt token");
-            return ngx_http_auth_jwt_http_error();
-        }
+        parsable = dots == 4;
+    }
+
+    if (!parsable) {
+        ngx_log_error(NGX_LOG_INFO, r->connection->log, 0,
+                      "auth_jwt: failed to parse jwt token");
+        return ngx_http_auth_jwt_http_error();
     }
 
     /* load keys */
@@ -4291,23 +4316,8 @@ ngx_http_auth_jwt_decode_token(ngx_http_request_t *r,
         return NGX_ERROR;
     }
 
-    jwt = ngx_pcalloc(r->pool, sizeof(ngx_auth_jwt_t));
+    jwt = ngx_http_auth_jwt_create_jwt(r->pool, jwx);
     if (jwt == NULL) {
-        return NGX_ERROR;
-    }
-
-    /*
-     * Borrow the parsed header / payload trees from nxe_jwx_token.
-     * The token (and its JSON trees) live until the request pool is
-     * destroyed, so no separate cleanup hook is needed.
-     */
-    jwt->headers = nxe_jwx_token_header(jwx);
-    if (jwt->headers == NULL || !nxe_json_is_object(jwt->headers)) {
-        return NGX_ERROR;
-    }
-
-    jwt->payload = nxe_jwx_token_payload(jwx);
-    if (jwt->payload == NULL || !nxe_json_is_object(jwt->payload)) {
         return NGX_ERROR;
     }
 
@@ -4334,9 +4344,9 @@ ngx_http_auth_jwt_keystore_create(ngx_pool_t *pool)
         return NULL;
     }
 
-    ks->keysets = ngx_array_create(pool, 2, sizeof(nxe_jwx_jwks_t *));
-    ks->enckeysets = ngx_array_create(pool, 2, sizeof(nxe_jwx_jwks_t *));
-    if (ks->keysets == NULL || ks->enckeysets == NULL) {
+    ks->sig = ngx_array_create(pool, 2, sizeof(nxe_jwx_jwks_t *));
+    ks->enc = ngx_array_create(pool, 2, sizeof(nxe_jwx_jwks_t *));
+    if (ks->sig == NULL || ks->enc == NULL) {
         return NULL;
     }
 
@@ -4345,7 +4355,7 @@ ngx_http_auth_jwt_keystore_create(ngx_pool_t *pool)
 
 
 static ngx_int_t
-ngx_http_auth_jwt_keystore_push(ngx_array_t *arr, nxe_jwx_jwks_t *jwks)
+ngx_http_auth_jwt_keyset_array_push(ngx_array_t *arr, nxe_jwx_jwks_t *jwks)
 {
     nxe_jwx_jwks_t **slot;
 
@@ -4363,23 +4373,23 @@ ngx_http_auth_jwt_keystore_push(ngx_array_t *arr, nxe_jwx_jwks_t *jwks)
 /* either keyset may be NULL, but not both */
 static ngx_int_t
 ngx_http_auth_jwt_keystore_add(ngx_http_auth_jwt_keystore_t *ks,
-    nxe_jwx_jwks_t *jwks, nxe_jwx_jwks_t *enc)
+    nxe_jwx_jwks_t *sig, nxe_jwx_jwks_t *enc)
 {
-    if (ks == NULL || (jwks == NULL && enc == NULL)) {
+    if (ks == NULL || (sig == NULL && enc == NULL)) {
         return NGX_ERROR;
     }
 
-    if (jwks != NULL
-        && ngx_http_auth_jwt_keystore_push(ks->keysets, jwks) != NGX_OK)
+    if (sig != NULL
+        && ngx_http_auth_jwt_keyset_array_push(ks->sig, sig) != NGX_OK)
     {
         return NGX_ERROR;
     }
 
     if (enc != NULL
-        && ngx_http_auth_jwt_keystore_push(ks->enckeysets, enc) != NGX_OK)
+        && ngx_http_auth_jwt_keyset_array_push(ks->enc, enc) != NGX_OK)
     {
-        if (jwks != NULL) {
-            ks->keysets->nelts--;
+        if (sig != NULL) {
+            ks->sig->nelts--;
         }
         return NGX_ERROR;
     }
@@ -4395,22 +4405,26 @@ ngx_http_auth_jwt_keystore_append(ngx_http_auth_jwt_keystore_t *dst,
     ngx_uint_t i;
     nxe_jwx_jwks_t **src_slot;
 
-    if (dst == NULL || src == NULL || src->keysets == NULL) {
+    if (dst == NULL || src == NULL || src->sig == NULL) {
         return NGX_ERROR;
     }
 
-    src_slot = src->keysets->elts;
+    src_slot = src->sig->elts;
 
-    for (i = 0; i < src->keysets->nelts; i++) {
-        if (ngx_http_auth_jwt_keystore_add(dst, src_slot[i], NULL) != NGX_OK) {
+    for (i = 0; i < src->sig->nelts; i++) {
+        if (ngx_http_auth_jwt_keyset_array_push(dst->sig, src_slot[i])
+            != NGX_OK)
+        {
             return NGX_ERROR;
         }
     }
 
-    src_slot = src->enckeysets->elts;
+    src_slot = src->enc->elts;
 
-    for (i = 0; i < src->enckeysets->nelts; i++) {
-        if (ngx_http_auth_jwt_keystore_add(dst, NULL, src_slot[i]) != NGX_OK) {
+    for (i = 0; i < src->enc->nelts; i++) {
+        if (ngx_http_auth_jwt_keyset_array_push(dst->enc, src_slot[i])
+            != NGX_OK)
+        {
             return NGX_ERROR;
         }
     }
@@ -4420,7 +4434,7 @@ ngx_http_auth_jwt_keystore_append(ngx_http_auth_jwt_keystore_t *dst,
 
 
 static void
-ngx_http_auth_jwt_keystore_remove_one(ngx_array_t *arr, nxe_jwx_jwks_t *jwks)
+ngx_http_auth_jwt_keyset_array_remove(ngx_array_t *arr, nxe_jwx_jwks_t *jwks)
 {
     ngx_uint_t i;
     nxe_jwx_jwks_t **slot;
@@ -4444,19 +4458,19 @@ ngx_http_auth_jwt_keystore_remove_one(ngx_array_t *arr, nxe_jwx_jwks_t *jwks)
 
 static void
 ngx_http_auth_jwt_keystore_remove(ngx_http_auth_jwt_keystore_t *ks,
-    nxe_jwx_jwks_t *jwks, nxe_jwx_jwks_t *enc)
+    nxe_jwx_jwks_t *sig, nxe_jwx_jwks_t *enc)
 {
-    if (ks == NULL || ks->keysets == NULL) {
+    if (ks == NULL || ks->sig == NULL) {
         return;
     }
 
-    ngx_http_auth_jwt_keystore_remove_one(ks->keysets, jwks);
-    ngx_http_auth_jwt_keystore_remove_one(ks->enckeysets, enc);
+    ngx_http_auth_jwt_keyset_array_remove(ks->sig, sig);
+    ngx_http_auth_jwt_keyset_array_remove(ks->enc, enc);
 }
 
 
 static ngx_uint_t
-ngx_http_auth_jwt_keystore_count_arr(const ngx_array_t *arr)
+ngx_http_auth_jwt_keyset_array_count(const ngx_array_t *arr)
 {
     ngx_uint_t total = 0;
     ngx_uint_t i;
@@ -4475,22 +4489,22 @@ ngx_http_auth_jwt_keystore_count_arr(const ngx_array_t *arr)
 static ngx_uint_t
 ngx_http_auth_jwt_keystore_count_enc(const ngx_http_auth_jwt_keystore_t *ks)
 {
-    if (ks == NULL || ks->enckeysets == NULL) {
+    if (ks == NULL || ks->enc == NULL) {
         return 0;
     }
 
-    return ngx_http_auth_jwt_keystore_count_arr(ks->enckeysets);
+    return ngx_http_auth_jwt_keyset_array_count(ks->enc);
 }
 
 
 static ngx_uint_t
-ngx_http_auth_jwt_keystore_count(const ngx_http_auth_jwt_keystore_t *ks)
+ngx_http_auth_jwt_keystore_count_sig(const ngx_http_auth_jwt_keystore_t *ks)
 {
-    if (ks == NULL || ks->keysets == NULL) {
+    if (ks == NULL || ks->sig == NULL) {
         return 0;
     }
 
-    return ngx_http_auth_jwt_keystore_count_arr(ks->keysets);
+    return ngx_http_auth_jwt_keyset_array_count(ks->sig);
 }
 
 
@@ -4505,11 +4519,11 @@ ngx_http_auth_jwt_keystore_verify(ngx_http_auth_jwt_keystore_t *ks,
     nxe_jwx_jwks_t **slot;
     u_char *has_kid_cache = NULL;
 
-    if (ks == NULL || token == NULL || ks->keysets == NULL) {
+    if (ks == NULL || token == NULL || ks->sig == NULL) {
         return NGX_DECLINED;
     }
 
-    slot = ks->keysets->elts;
+    slot = ks->sig->elts;
 
     /*
      * The legacy ngx_auth_jwt_jwks layer concatenated every loaded
@@ -4536,16 +4550,16 @@ ngx_http_auth_jwt_keystore_verify(ngx_http_auth_jwt_keystore_t *ks,
      * falls back gracefully to live lookups.
      */
 
-    if (kid != NULL && kid->len > 0 && ks->keysets->nelts > 0) {
-        has_kid_cache = ngx_pnalloc(pool, ks->keysets->nelts);
+    if (kid != NULL && kid->len > 0 && ks->sig->nelts > 0) {
+        has_kid_cache = ngx_pnalloc(pool, ks->sig->nelts);
         if (has_kid_cache != NULL) {
-            for (i = 0; i < ks->keysets->nelts; i++) {
+            for (i = 0; i < ks->sig->nelts; i++) {
                 has_kid_cache[i] =
                     (u_char) (nxe_jwx_jwks_has_kid(slot[i], kid) ? 1 : 0);
             }
         }
 
-        for (i = 0; i < ks->keysets->nelts; i++) {
+        for (i = 0; i < ks->sig->nelts; i++) {
             ngx_flag_t matched = has_kid_cache != NULL
                                  ? (ngx_flag_t) has_kid_cache[i]
                                  : nxe_jwx_jwks_has_kid(slot[i], kid);
@@ -4566,7 +4580,7 @@ ngx_http_auth_jwt_keystore_verify(ngx_http_auth_jwt_keystore_t *ks,
         }
     }
 
-    for (i = 0; i < ks->keysets->nelts; i++) {
+    for (i = 0; i < ks->sig->nelts; i++) {
         if (kid != NULL && kid->len > 0) {
             ngx_flag_t matched = has_kid_cache != NULL
                                  ? (ngx_flag_t) has_kid_cache[i]
