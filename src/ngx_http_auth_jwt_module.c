@@ -3749,9 +3749,9 @@ ngx_http_auth_jwt_open_encrypted(ngx_http_request_t *r,
     return NGX_OK;
 }
 
-/* whether only characters of a compact serialized JWS appear */
+/* whether only characters of a compact serialized JWS or JWE appear */
 static ngx_flag_t
-ngx_http_auth_jwt_is_compact_jws_text(const ngx_str_t *text)
+ngx_http_auth_jwt_is_compact_text(const ngx_str_t *text)
 {
     size_t i;
     u_char c;
@@ -3786,7 +3786,7 @@ ngx_http_auth_jwt_open_nested(ngx_http_request_t *r,
 
     /* base64url decoding stops at '=', so trailing bytes would still verify
      * and reach headers through $jwt_payload */
-    if (!ngx_http_auth_jwt_is_compact_jws_text(&plain)
+    if (!ngx_http_auth_jwt_is_compact_text(&plain)
         || ngx_http_auth_jwt_decode_token(r, plain.data, plain.len,
                                           &ctx->jwx_token, &ctx->jwt)
         != NGX_OK)
@@ -4183,6 +4183,7 @@ ngx_http_auth_jwt_handler(ngx_http_request_t *r, ngx_int_t phase)
     ngx_http_auth_jwt_ctx_t *ctx;
     ngx_pool_cleanup_t *cleanup;
     ngx_str_t var = ngx_string("");
+    ngx_str_t text;
     ngx_int_t rc;
     size_t i, dots;
     ngx_flag_t parsable;
@@ -4279,20 +4280,26 @@ ngx_http_auth_jwt_handler(ngx_http_request_t *r, ngx_int_t phase)
     }
     ctx->token_len = var.len;
 
-    /* parse a signed token now; reject anything that cannot be a JWE, which
-     * has five segments, before fetching keys */
+    /* parse a signed token now; reject anything that cannot be a JWE before
+     * fetching keys, so that garbage does not reach the key endpoint */
     if (cf->type == NGX_HTTP_AUTH_JWT_TYPE_SIGNED) {
         parsable = ngx_http_auth_jwt_decode_token(r, ctx->token,
                                                   ctx->token_len,
                                                   &ctx->jwx_token, &ctx->jwt)
                    == NGX_OK;
     } else {
-        for (i = 0, dots = 0; i < ctx->token_len; i++) {
-            if (ctx->token[i] == '.') {
+        text.data = ctx->token;
+        text.len = ctx->token_len;
+
+        parsable = text.len <= NXE_JWX_MAX_JWT_SIZE
+                   && ngx_http_auth_jwt_is_compact_text(&text);
+
+        for (i = 0, dots = 0; parsable && i < text.len; i++) {
+            if (text.data[i] == '.') {
                 dots++;
             }
         }
-        parsable = dots == 4;
+        parsable = parsable && dots == 4;
     }
 
     if (!parsable) {
