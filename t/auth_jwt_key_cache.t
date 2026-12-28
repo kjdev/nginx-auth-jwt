@@ -1688,7 +1688,7 @@ Authorization: Bearer eyJhbGciOiJkaXIiLCJlbmMiOiJBMjU2R0NNIiwia2lkIjoiZGlyMSIsIm
 --- grep_error_log_out eval
 "http subrequest \"/split_sig.jwks?\"\nhttp subrequest \"/split_enc.jwks?\"\n"
 
-=== nested with a key request per key kind: both are fetched again after the refresh interval
+=== nested with a key request per key kind: both stay cached after the refresh interval
 --- http_config
 include $TEST_NGINX_CONF_DIR/authorized_server.conf;
 --- config
@@ -1716,7 +1716,68 @@ GET /
 Authorization: Bearer eyJhbGciOiJkaXIiLCJlbmMiOiJBMjU2R0NNIiwia2lkIjoiZGlyMSIsImN0eSI6IkpXVCJ9..XmeXOCB6xutbOa8a.mewcQYCD76fcAK6sMp4sUrLFgwzZAVNNAyJ-JNBqF-nkF3mLtJoJv3VnGZzRogFIfnfi8UslU1KYja7bU5gJnhXY7Urx-342WVfC6tJ_75u0P0RWhoNP3FUbzFeOTnNKqPkHdjUSnQ5sBQaTQMZOmYJYEMNZtpprytWwZGxTPFKyxaLLazBbPmPBfwbRjBJ-rAXSDf4.wVlyywHzjlDFE6aZbqZijw
 --- error_code: 200
 --- grep_error_log_out eval
-"http subrequest \"/split_sig.jwks?\"\nhttp subrequest \"/split_enc.jwks?\"\nhttp subrequest \"/split_sig.jwks?\"\nhttp subrequest \"/split_enc.jwks?\"\n"
+"http subrequest \"/split_sig.jwks?\"\nhttp subrequest \"/split_enc.jwks?\"\n"
+
+=== nested with key requests lacking a kind: warm up
+--- http_config
+include $TEST_NGINX_CONF_DIR/authorized_server.conf;
+--- config
+location / {
+  auth_jwt "";
+  auth_jwt_type nested;
+  auth_jwt_key_request /split_sig.jwks;
+  auth_jwt_key_request /split_sig2.jwks;
+  auth_jwt_key_cache 35s;
+  include $TEST_NGINX_CONF_DIR/authorized_proxy.conf;
+}
+location = /split_sig.jwks {
+  internal;
+  alias $TEST_NGINX_DATA_DIR/jwe/jwe_sig.jwks;
+}
+location = /split_sig2.jwks {
+  internal;
+  alias $TEST_NGINX_DATA_DIR/jwe/jwe_sig.jwks;
+}
+--- log_level: debug
+--- grep_error_log eval: qr/http subrequest "[^"]+"/
+--- request
+GET /
+--- more_headers
+Authorization: Bearer eyJhbGciOiJkaXIiLCJlbmMiOiJBMjU2R0NNIiwia2lkIjoiZGlyMSIsImN0eSI6IkpXVCJ9..XmeXOCB6xutbOa8a.mewcQYCD76fcAK6sMp4sUrLFgwzZAVNNAyJ-JNBqF-nkF3mLtJoJv3VnGZzRogFIfnfi8UslU1KYja7bU5gJnhXY7Urx-342WVfC6tJ_75u0P0RWhoNP3FUbzFeOTnNKqPkHdjUSnQ5sBQaTQMZOmYJYEMNZtpprytWwZGxTPFKyxaLLazBbPmPBfwbRjBJ-rAXSDf4.wVlyywHzjlDFE6aZbqZijw
+--- wait: 1.2
+--- error_code: 401
+--- grep_error_log_out eval
+"http subrequest \"/split_sig.jwks?\"\nhttp subrequest \"/split_sig2.jwks?\"\n"
+
+=== nested with key requests lacking a kind: both are fetched again after the refresh interval
+--- http_config
+include $TEST_NGINX_CONF_DIR/authorized_server.conf;
+--- config
+location / {
+  auth_jwt "";
+  auth_jwt_type nested;
+  auth_jwt_key_request /split_sig.jwks;
+  auth_jwt_key_request /split_sig2.jwks;
+  auth_jwt_key_cache 35s;
+  include $TEST_NGINX_CONF_DIR/authorized_proxy.conf;
+}
+location = /split_sig.jwks {
+  internal;
+  alias $TEST_NGINX_DATA_DIR/jwe/jwe_sig.jwks;
+}
+location = /split_sig2.jwks {
+  internal;
+  alias $TEST_NGINX_DATA_DIR/jwe/jwe_sig.jwks;
+}
+--- log_level: debug
+--- grep_error_log eval: qr/http subrequest "[^"]+"/
+--- request
+GET /
+--- more_headers
+Authorization: Bearer eyJhbGciOiJkaXIiLCJlbmMiOiJBMjU2R0NNIiwia2lkIjoiZGlyMSIsImN0eSI6IkpXVCJ9..XmeXOCB6xutbOa8a.mewcQYCD76fcAK6sMp4sUrLFgwzZAVNNAyJ-JNBqF-nkF3mLtJoJv3VnGZzRogFIfnfi8UslU1KYja7bU5gJnhXY7Urx-342WVfC6tJ_75u0P0RWhoNP3FUbzFeOTnNKqPkHdjUSnQ5sBQaTQMZOmYJYEMNZtpprytWwZGxTPFKyxaLLazBbPmPBfwbRjBJ-rAXSDf4.wVlyywHzjlDFE6aZbqZijw
+--- error_code: 401
+--- grep_error_log_out eval
+"http subrequest \"/split_sig.jwks?\"\nhttp subrequest \"/split_sig2.jwks?\"\nhttp subrequest \"/split_sig.jwks?\"\nhttp subrequest \"/split_sig2.jwks?\"\n"
 
 === encrypted refresh_on_miss: warm up
 --- http_config
