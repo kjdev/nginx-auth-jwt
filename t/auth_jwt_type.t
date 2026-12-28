@@ -947,9 +947,78 @@ GET /
 Authorization: Bearer eyJhbGciOiJkaXIiLCJlbmMiOiJBMjU2R0NNIiwia2lkIjoiZGlyMSJ9..qPskVuxJej5BRARj.n4HkZVphtuj6rhMvW59UXpyYyzFoOSi1WW7KYrKtN3tI3aADgDeiTQDJOA.wx1f6RFvl3WdLo_B1a7V9Q
 --- error_code: 401
 --- log_level: info
---- error_log: "(hidden)" is not "eq"
+--- error_log: "(hidden)" is not "eq" "other"
 --- no_error_log
 secret-sub-value
+
+=== encrypted: variable expected value is hidden in the requirement log
+--- http_config
+include $TEST_NGINX_CONF_DIR/authorized_server.conf;
+--- config
+location / {
+  auth_jwt "";
+  auth_jwt_type encrypted;
+  auth_jwt_key_file $TEST_NGINX_DATA_DIR/jwe/jwe.jwks;
+  set $expected_sub '"secret-expected-value"';
+  auth_jwt_require_claim .sub eq $expected_sub;
+  include $TEST_NGINX_CONF_DIR/authorized_proxy.conf;
+}
+--- request
+GET /
+--- more_headers
+Authorization: Bearer eyJhbGciOiJkaXIiLCJlbmMiOiJBMjU2R0NNIiwia2lkIjoiZGlyMSJ9..qPskVuxJej5BRARj.n4HkZVphtuj6rhMvW59UXpyYyzFoOSi1WW7KYrKtN3tI3aADgDeiTQDJOA.wx1f6RFvl3WdLo_B1a7V9Q
+--- error_code: 401
+--- log_level: info
+--- error_log: "(hidden)" is not "eq" "(hidden)"
+--- no_error_log
+secret-sub-value
+secret-expected-value
+
+=== encrypted: unparsable variable expected value is not logged
+--- http_config
+include $TEST_NGINX_CONF_DIR/authorized_server.conf;
+--- config
+location / {
+  auth_jwt "";
+  auth_jwt_type encrypted;
+  auth_jwt_key_file $TEST_NGINX_DATA_DIR/jwe/jwe.jwks;
+  set $expected_sub 'secretoperand';
+  auth_jwt_require_claim .sub eq $expected_sub;
+  include $TEST_NGINX_CONF_DIR/authorized_proxy.conf;
+}
+--- request
+GET /
+--- more_headers
+Authorization: Bearer eyJhbGciOiJkaXIiLCJlbmMiOiJBMjU2R0NNIiwia2lkIjoiZGlyMSJ9..qPskVuxJej5BRARj.n4HkZVphtuj6rhMvW59UXpyYyzFoOSi1WW7KYrKtN3tI3aADgDeiTQDJOA.wx1f6RFvl3WdLo_B1a7V9Q
+--- error_code: 401
+--- log_level: info
+--- error_log: failed to json load claim requirement
+--- no_error_log
+secret-sub-value
+secretoperand
+
+=== encrypted: invalid variable regex is not logged
+--- http_config
+include $TEST_NGINX_CONF_DIR/authorized_server.conf;
+--- config
+location / {
+  auth_jwt "";
+  auth_jwt_type encrypted;
+  auth_jwt_key_file $TEST_NGINX_DATA_DIR/jwe/jwe.jwks;
+  set $expected_sub '"(secretoperand"';
+  auth_jwt_require_claim .sub match $expected_sub;
+  include $TEST_NGINX_CONF_DIR/authorized_proxy.conf;
+}
+--- request
+GET /
+--- more_headers
+Authorization: Bearer eyJhbGciOiJkaXIiLCJlbmMiOiJBMjU2R0NNIiwia2lkIjoiZGlyMSJ9..qPskVuxJej5BRARj.n4HkZVphtuj6rhMvW59UXpyYyzFoOSi1WW7KYrKtN3tI3aADgDeiTQDJOA.wx1f6RFvl3WdLo_B1a7V9Q
+--- error_code: 401
+--- log_level: info
+--- error_log: regex compile failed: (hidden)
+--- no_error_log
+secret-sub-value
+secretoperand
 
 === encrypted: revoked sub is rejected and not logged
 --- http_config

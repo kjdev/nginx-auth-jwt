@@ -1878,6 +1878,7 @@ location = /outer_nested.jwks {
 GET /
 --- more_headers
 Authorization: Bearer eyJhbGciOiJkaXIiLCJlbmMiOiJBMjU2R0NNIiwia2lkIjoibm9raWQifQ..sUCRC_uxZoncOtZn.w7CVZ3k9VURF8m_G6ir3eHSry-HIcNJ_1LG9udW5F_4FEEkKDhwiszLy0_-jYTBVzKwGCa2vmswM25Vzpnrh552235jzOWFg7uevNf64aU0y-FYy3vRUa22KzSACvJJRe5gnmfpQA3Qaa2jrvZfCIn2dTrl17QcjFMV9Z6u_qWlw770qskyVoWJYi3BFcXkf.gAI5hLTszPy0hKyre9jKJQ
+--- wait: 1.2
 --- error_code: 401
 --- error_log: failed to decrypt jwe token
 --- grep_error_log_out eval
@@ -1906,7 +1907,7 @@ GET /
 Authorization: Bearer eyJhbGciOiJkaXIiLCJlbmMiOiJBMjU2R0NNIiwia2lkIjoiZGlyMSIsImN0eSI6IkpXVCJ9..Tk3Q6nHz-xBKFFCD.RNK_C53VLfSHmOvJOHDFs87Xy-Yw_sC9KmEgf741KmppLBpAGwQQDnkV4omfBFintPPJwWUY1_JgdJsTZSd4GDqUeSMRtFaaE_Du3FuFyZr8M1WVzovui9TEYH7YuBFEtrRtwJcsT6DqkbDbmdIqlu-Q7LVVHymJg6eDUH8k8yMWdJiE_Qdzw2OtMsHnom95rkhh1cB5SF16.CmHeX-C7V_5JkTa6G3kO_g
 --- error_code: 401
 --- grep_error_log_out eval
-"http subrequest \"/outer_nested.jwks?\"\nhttp subrequest \"/outer_nested.jwks?\"\n"
+"http subrequest \"/outer_nested.jwks?\"\nhttp subrequest \"/outer_nested.jwks?\"\nhttp subrequest \"/outer_nested.jwks?\"\n"
 
 === encrypted refresh_on_miss after decryption key rotation: warm up
 --- http_config
@@ -2123,3 +2124,111 @@ Authorization: Bearer eyJhbGciOiJkaXIiLCJlbmMiOiJBMjU2R0NNIiwia2lkIjoiZGlyMSIsIm
 --- error_code: 200
 --- grep_error_log_out eval
 "http subrequest \"/rotate_nested.jwks?\"\nhttp subrequest \"/rotate_nested.jwks?\"\n"
+=== refresh_on_miss with a static decryption key: warm up
+--- http_config
+include $TEST_NGINX_CONF_DIR/authorized_server.conf;
+--- config
+location / {
+  auth_jwt "";
+  auth_jwt_type nested;
+  auth_jwt_key_file $TEST_NGINX_DATA_DIR/jwe/jwe_nested.jwks;
+  auth_jwt_key_request /static_enc_sig.jwks;
+  auth_jwt_key_cache 42s refresh_on_miss;
+  include $TEST_NGINX_CONF_DIR/authorized_proxy.conf;
+}
+location = /static_enc_sig.jwks {
+  internal;
+  return 200 '{"keys":[{"kty":"oct","use":"sig","kid":"sig1","alg":"HS256","k":"XdJLZAZ3MW325EOZfEQ8wYojuN-VGHGxxPq0JjRmwaM"}]}';
+}
+--- log_level: debug
+--- grep_error_log eval: qr/http subrequest "[^"]+"/
+--- request
+GET /
+--- more_headers
+Authorization: Bearer eyJhbGciOiJkaXIiLCJlbmMiOiJBMjU2R0NNIiwia2lkIjoiZGlyMSIsImN0eSI6IkpXVCJ9..XmeXOCB6xutbOa8a.mewcQYCD76fcAK6sMp4sUrLFgwzZAVNNAyJ-JNBqF-nkF3mLtJoJv3VnGZzRogFIfnfi8UslU1KYja7bU5gJnhXY7Urx-342WVfC6tJ_75u0P0RWhoNP3FUbzFeOTnNKqPkHdjUSnQ5sBQaTQMZOmYJYEMNZtpprytWwZGxTPFKyxaLLazBbPmPBfwbRjBJ-rAXSDf4.wVlyywHzjlDFE6aZbqZijw
+--- wait: 1.2
+--- error_code: 200
+--- grep_error_log_out eval
+"http subrequest \"/static_enc_sig.jwks?\"\n"
+
+=== refresh_on_miss with a static decryption key: no refetch
+--- http_config
+include $TEST_NGINX_CONF_DIR/authorized_server.conf;
+--- config
+location / {
+  auth_jwt "";
+  auth_jwt_type nested;
+  auth_jwt_key_file $TEST_NGINX_DATA_DIR/jwe/jwe_nested.jwks;
+  auth_jwt_key_request /static_enc_sig.jwks;
+  auth_jwt_key_cache 42s refresh_on_miss;
+  include $TEST_NGINX_CONF_DIR/authorized_proxy.conf;
+}
+location = /static_enc_sig.jwks {
+  internal;
+  return 200 '{"keys":[{"kty":"oct","use":"sig","kid":"sig1","alg":"HS256","k":"XdJLZAZ3MW325EOZfEQ8wYojuN-VGHGxxPq0JjRmwaM"}]}';
+}
+--- log_level: debug
+--- grep_error_log eval: qr/http subrequest "[^"]+"/
+--- request
+GET /
+--- more_headers
+Authorization: Bearer eyJhbGciOiJkaXIiLCJlbmMiOiJBMjU2R0NNIiwia2lkIjoiZGlyMSIsImN0eSI6IkpXVCJ9..XmeXOCB6xutbOa8a.mewcQYCD76fcAK6sMp4sUrLFgwzZAVNNAyJ-JNBqF-nkF3mLtJoJv3VnGZzRogFIfnfi8UslU1KYja7bU5gJnhXY7Urx-342WVfC6tJ_75u0P0RWhoNP3FUbzFeOTnNKqPkHdjUSnQ5sBQaTQMZOmYJYEMNZtpprytWwZGxTPFKyxaLLazBbPmPBfwbRjBJ-rAXSDf4.wVlyywHzjlDFE6aZbqZijw
+--- error_code: 200
+--- grep_error_log_out eval
+"http subrequest \"/static_enc_sig.jwks?\"\n"
+
+=== refresh_on_miss keeps the allowance for the signature key: warm up
+--- http_config
+include $TEST_NGINX_CONF_DIR/authorized_server.conf;
+--- config
+location / {
+  auth_jwt "";
+  auth_jwt_type nested;
+  auth_jwt_key_file $TEST_NGINX_DATA_DIR/jwe/jwe_enc_nokid.jwks;
+  auth_jwt_key_request /static_enc.keyval keyval;
+  auth_jwt_key_cache 43s refresh_on_miss;
+  include $TEST_NGINX_CONF_DIR/authorized_proxy.conf;
+}
+location = /static_enc.keyval {
+  internal;
+  if ($http_x_mode != new) { return 200 '{"other":"-----BEGIN PUBLIC KEY-----\\nMIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAsJ7bfxL6CAKyO8XQFWHw\\nZ7Fk1LF3rJrgvmTtAiWGhytbHnAUXOeCziP7uBCDhlSJwjUf8dGVTsCtKQuqcoFm\\nws1H8ATzT8KRQO0OK22uLWWX5JNJCnIhLzKOLSBjRtXLjmwwP8Iwj1jnuJvZ2Qi2\\nsGM8H3hYQC/M/lMp1eCKXyP78jzwXZj/E7DOLmENc5JWeBfv3QUZ8oFf8GwvKZqz\\nSrUWNSuBzlMoTqV4H8cl4CyhhrpnpyUiMpcKb3Q7BUecGdaAvnydzAWSVTnH/udg\\n0cSmBler1Xq88RJfLPeonFjuZttnSH8Qdc4eqDJEEyAGhCl5CXsmazhV6GKX2CkI\\nawIDAQAB\\n-----END PUBLIC KEY-----\\n"}'; }
+  return 200 '{"k1":"-----BEGIN PUBLIC KEY-----\\nMIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAlMhcLJC29svkPHJhxB5L\\nnuVzj9xP8y1vTyfVMNsuOek/sQagtABWNTqPMSKiIyeNNNHgIa5wKkezQQhYT21o\\nyOkLJjHAOzivZ2Z7Qlyk/hHxKINxiPiPS0pfiGZFARcN3xCmJst7a06vR9cgtij2\\nb8bRDPDha77Mqcda4GDYslpvITB5ydXpvActpTYH3rBin4cCyiOL9cis9f5Cq2nQ\\nV1wpRb+u9mJ8ISiggPG1MJMvTftWhismD6Yj1VsoqvD2UXONy82YQu64l3U0hXU/\\nAKqn6MgnhP6N8jFgWV41++9MrG9HmwAX/ueAbfKFnv082TbI3G8wUhv1CtspAORp\\ndQIDAQAB\\n-----END PUBLIC KEY-----\\n"}';
+}
+--- log_level: debug
+--- grep_error_log eval: qr/http subrequest "[^"]+"/
+--- request
+GET /
+--- more_headers
+Authorization: Bearer eyJhbGciOiJkaXIiLCJlbmMiOiJBMjU2R0NNIiwia2lkIjoiZ29uZSIsImN0eSI6IkpXVCJ9..xr35f7A2wMe0LDYi.Avhv8ueE7oRnhy4q8hX_x7W9RsGLB6vaRboSd-e6gZATqXe5QUKYBKRCKFHQhZ4-3vYIG02ycqAMVHSep5X9hOGwvrMK57gv8eM3hJgq2EUtJus3inZO8U2W19bLt_WwQR4qTzum4LOP2OoyPwxsncMq3buLbhy0I9xF0JuDowm_1EKm0kgjFiE92bNIRahuiqPrdKN7TMtOs4bUw2BzA756efUmzDEs5MEQA6Pt_j0_YSMX2vK_e9DEmMxVB-1Q5w5Y20r-rLHUhNB_F3oCxXrBJvfdGl46uekv6gCt5JgFKr_bOH6jqSc6DFVErSg1E6L_aAW1ZKIZTeljQF6z0zWrXNyLZGn1nw71nZsDQGWnur1_9uMYMYqzPsqvBLP9kEit9YfHpyIU6nOV2R2ASDtB4-3oJev3fW0GQ7TlQKtEMxWv_MKf0L9RavlGkv-KaccZJ-NthjD6wtR4uzKb_YASV5jeLFaGXKr-W60I5GA_aW0C7qOlCSNmdtlzX3g6emD46JEiys1NUYfgLDKCnc_gmW8EIB4_mbXKqVMDRg0Q.JnddFws0yoc8ve9H4oDmOg
+--- wait: 1.2
+--- error_code: 401
+--- grep_error_log_out eval
+"http subrequest \"/static_enc.keyval?\"\n"
+
+=== refresh_on_miss keeps the allowance for the signature key: refetches
+--- http_config
+include $TEST_NGINX_CONF_DIR/authorized_server.conf;
+--- config
+location / {
+  auth_jwt "";
+  auth_jwt_type nested;
+  auth_jwt_key_file $TEST_NGINX_DATA_DIR/jwe/jwe_enc_nokid.jwks;
+  auth_jwt_key_request /static_enc.keyval keyval;
+  auth_jwt_key_cache 43s refresh_on_miss;
+  include $TEST_NGINX_CONF_DIR/authorized_proxy.conf;
+}
+location = /static_enc.keyval {
+  internal;
+  if ($http_x_mode != new) { return 200 '{"other":"-----BEGIN PUBLIC KEY-----\\nMIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAsJ7bfxL6CAKyO8XQFWHw\\nZ7Fk1LF3rJrgvmTtAiWGhytbHnAUXOeCziP7uBCDhlSJwjUf8dGVTsCtKQuqcoFm\\nws1H8ATzT8KRQO0OK22uLWWX5JNJCnIhLzKOLSBjRtXLjmwwP8Iwj1jnuJvZ2Qi2\\nsGM8H3hYQC/M/lMp1eCKXyP78jzwXZj/E7DOLmENc5JWeBfv3QUZ8oFf8GwvKZqz\\nSrUWNSuBzlMoTqV4H8cl4CyhhrpnpyUiMpcKb3Q7BUecGdaAvnydzAWSVTnH/udg\\n0cSmBler1Xq88RJfLPeonFjuZttnSH8Qdc4eqDJEEyAGhCl5CXsmazhV6GKX2CkI\\nawIDAQAB\\n-----END PUBLIC KEY-----\\n"}'; }
+  return 200 '{"k1":"-----BEGIN PUBLIC KEY-----\\nMIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAlMhcLJC29svkPHJhxB5L\\nnuVzj9xP8y1vTyfVMNsuOek/sQagtABWNTqPMSKiIyeNNNHgIa5wKkezQQhYT21o\\nyOkLJjHAOzivZ2Z7Qlyk/hHxKINxiPiPS0pfiGZFARcN3xCmJst7a06vR9cgtij2\\nb8bRDPDha77Mqcda4GDYslpvITB5ydXpvActpTYH3rBin4cCyiOL9cis9f5Cq2nQ\\nV1wpRb+u9mJ8ISiggPG1MJMvTftWhismD6Yj1VsoqvD2UXONy82YQu64l3U0hXU/\\nAKqn6MgnhP6N8jFgWV41++9MrG9HmwAX/ueAbfKFnv082TbI3G8wUhv1CtspAORp\\ndQIDAQAB\\n-----END PUBLIC KEY-----\\n"}';
+}
+--- log_level: debug
+--- grep_error_log eval: qr/http subrequest "[^"]+"/
+--- request
+GET /
+--- more_headers
+X-Mode: new
+Authorization: Bearer eyJhbGciOiJkaXIiLCJlbmMiOiJBMjU2R0NNIiwia2lkIjoiZ29uZSIsImN0eSI6IkpXVCJ9..xr35f7A2wMe0LDYi.Avhv8ueE7oRnhy4q8hX_x7W9RsGLB6vaRboSd-e6gZATqXe5QUKYBKRCKFHQhZ4-3vYIG02ycqAMVHSep5X9hOGwvrMK57gv8eM3hJgq2EUtJus3inZO8U2W19bLt_WwQR4qTzum4LOP2OoyPwxsncMq3buLbhy0I9xF0JuDowm_1EKm0kgjFiE92bNIRahuiqPrdKN7TMtOs4bUw2BzA756efUmzDEs5MEQA6Pt_j0_YSMX2vK_e9DEmMxVB-1Q5w5Y20r-rLHUhNB_F3oCxXrBJvfdGl46uekv6gCt5JgFKr_bOH6jqSc6DFVErSg1E6L_aAW1ZKIZTeljQF6z0zWrXNyLZGn1nw71nZsDQGWnur1_9uMYMYqzPsqvBLP9kEit9YfHpyIU6nOV2R2ASDtB4-3oJev3fW0GQ7TlQKtEMxWv_MKf0L9RavlGkv-KaccZJ-NthjD6wtR4uzKb_YASV5jeLFaGXKr-W60I5GA_aW0C7qOlCSNmdtlzX3g6emD46JEiys1NUYfgLDKCnc_gmW8EIB4_mbXKqVMDRg0Q.JnddFws0yoc8ve9H4oDmOg
+--- error_code: 200
+--- grep_error_log_out eval
+"http subrequest \"/static_enc.keyval?\"\nhttp subrequest \"/static_enc.keyval?\"\n"

@@ -1,0 +1,10 @@
+{
+  "keys": [
+    {
+      "kty": "oct",
+      "use": "enc",
+      "alg": "dir",
+      "k": "qgGQviSZqg5DCoH3WbEmaQ6iBRIoOevTyYqR6HYxZGg"
+    }
+  ]
+}
