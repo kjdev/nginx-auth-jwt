@@ -2801,7 +2801,7 @@ ngx_http_auth_jwt_key_gen_use(ngx_http_request_t *r,
  */
 static ngx_flag_t
 ngx_http_auth_jwt_gens_has_kid(const ngx_http_auth_jwt_ctx_t *ctx,
-    const ngx_str_t *kid)
+    const ngx_str_t *kid, ngx_flag_t enc)
 {
     ngx_uint_t g;
     ngx_http_auth_jwt_key_gen_t **gens;
@@ -2813,7 +2813,7 @@ ngx_http_auth_jwt_gens_has_kid(const ngx_http_auth_jwt_ctx_t *ctx,
     gens = ctx->gens->elts;
 
     for (g = 0; g < ctx->gens->nelts; g++) {
-        if (nxe_jwx_jwks_has_kid(gens[g]->jwks, kid)) {
+        if (nxe_jwx_jwks_has_kid(enc ? gens[g]->enc : gens[g]->jwks, kid)) {
             return 1;
         }
     }
@@ -3721,6 +3721,99 @@ ngx_http_auth_jwt_open_token(ngx_http_request_t *r,
     return NGX_OK;
 }
 
+/*
+ * Read the kid of a JWE protected header before decryption.  Rejecting the
+ * token is left to the decryption, so anything unreadable is only DECLINED.
+ */
+static ngx_int_t
+ngx_http_auth_jwt_jwe_kid(ngx_http_request_t *r,
+    const ngx_http_auth_jwt_ctx_t *ctx, ngx_str_t *kid)
+{
+    ngx_str_t encoded, header;
+    nxe_json_t *json;
+    ngx_int_t rc;
+    u_char *dot;
+
+    if (ctx->token_len > NXE_JWX_MAX_JWT_SIZE) {
+        return NGX_DECLINED;
+    }
+
+    dot = ngx_strlchr(ctx->token, ctx->token + ctx->token_len, '.');
+    if (dot == NULL) {
+        return NGX_DECLINED;
+    }
+
+    encoded.data = ctx->token;
+    encoded.len = dot - ctx->token;
+    if (encoded.len == 0 || encoded.len > NXE_JWX_MAX_JWT_HEADER) {
+        return NGX_DECLINED;
+    }
+
+    header.data = ngx_pnalloc(r->pool,
+                              ngx_base64_decoded_length(encoded.len));
+    if (header.data == NULL
+        || ngx_decode_base64url(&header, &encoded) != NGX_OK)
+    {
+        return NGX_DECLINED;
+    }
+
+    /* without a pool the parser does not log the input */
+    json = nxe_json_parse_untrusted(&header, NULL);
+    if (json == NULL) {
+        return NGX_DECLINED;
+    }
+
+    rc = nxe_json_object_get_string(json, "kid", kid, r->pool);
+    nxe_json_free(json);
+
+    return (rc == NGX_OK && kid->len > 0) ? NGX_OK : NGX_DECLINED;
+}
+
+/*
+ * The issuer may have rotated keys: fetch them again, once per request, when
+ * no cached verification (enc = 0) or decryption (enc = 1) key has the kid.
+ * NGX_OK means that the request can go on with the keys it now holds.
+ */
+static ngx_int_t
+ngx_http_auth_jwt_refresh_on_miss(ngx_http_request_t *r,
+    ngx_http_auth_jwt_loc_conf_t *cf, ngx_http_auth_jwt_ctx_t *ctx,
+    const ngx_str_t *kid, ngx_flag_t enc)
+{
+    ngx_http_auth_jwt_key_request_t *kr;
+    ngx_uint_t i;
+    ngx_flag_t due = 0;
+    ngx_int_t rc;
+
+    if (!cf->key_cache.refresh_on_miss || cf->key_cache.time <= 0
+        || ctx->refreshed || kid == NULL || kid->len == 0
+        || ngx_http_auth_jwt_gens_has_kid(ctx, kid, enc))
+    {
+        return NGX_OK;
+    }
+
+    ctx->refreshed = 1;
+
+    if (cf->key.requests != NULL) {
+        kr = cf->key.requests->elts;
+        for (i = 0; i < cf->key.requests->nelts; i++) {
+            /* a keyval source never yields decryption keys */
+            if (kr[i].cache != NULL && (!enc || kr[i].jwks)
+                && ngx_http_auth_jwt_key_cache_refresh_due(kr[i].cache))
+            {
+                due = 1;
+            }
+        }
+    }
+
+    if (!due) {
+        return NGX_OK;
+    }
+
+    rc = ngx_http_auth_jwt_load_keys(r, cf, ctx, 1);
+
+    return (rc == NGX_AGAIN || rc == NGX_ERROR) ? rc : NGX_OK;
+}
+
 static ngx_int_t
 ngx_http_auth_jwt_validate(ngx_http_request_t *r,
     ngx_http_auth_jwt_loc_conf_t *cf,
@@ -3728,11 +3821,25 @@ ngx_http_auth_jwt_validate(ngx_http_request_t *r,
 {
     const ngx_str_t *algorithm;
     const ngx_str_t *kid = NULL;
+    ngx_str_t jwe_kid;
+    ngx_int_t rc;
 
     if (!cf || !ctx) {
         ngx_log_error(NGX_LOG_INFO, r->connection->log, 0,
                       "auth_jwt: rejected due to missing required arguments");
         return NGX_ERROR;
+    }
+
+    /* decryption keys rotate too, and are needed before the token opens */
+    if (ctx->jwt == NULL && cf->type != NGX_HTTP_AUTH_JWT_TYPE_SIGNED
+        && cf->key_cache.refresh_on_miss && cf->key_cache.time > 0
+        && !ctx->refreshed
+        && ngx_http_auth_jwt_jwe_kid(r, ctx, &jwe_kid) == NGX_OK)
+    {
+        rc = ngx_http_auth_jwt_refresh_on_miss(r, cf, ctx, &jwe_kid, 1);
+        if (rc != NGX_OK) {
+            return rc;
+        }
     }
 
     if (ctx->jwt == NULL && ngx_http_auth_jwt_open_token(r, cf,
@@ -3894,44 +4001,11 @@ ngx_http_auth_jwt_validate(ngx_http_request_t *r,
         return ngx_http_auth_jwt_validate_variable(r, cf, ctx);
     }
 
-    /* the issuer may have rotated keys: refetch once when the kid is unknown */
-    if (cf->key_cache.refresh_on_miss && cf->key_cache.time > 0
-        && !ctx->refreshed)
-    {
-        kid = nxe_jwx_token_kid(ctx->jwx_token);
-
-        if (kid != NULL && kid->len > 0
-            && !ngx_http_auth_jwt_gens_has_kid(ctx, kid))
-        {
-            ngx_uint_t i;
-            ngx_flag_t due = 0;
-            ngx_http_auth_jwt_key_request_t *kr;
-
-            ctx->refreshed = 1;
-
-            if (cf->key.requests != NULL) {
-                kr = cf->key.requests->elts;
-                for (i = 0; i < cf->key.requests->nelts; i++) {
-                    if (kr[i].cache != NULL
-                        && ngx_http_auth_jwt_key_cache_refresh_due(
-                            kr[i].cache))
-                    {
-                        due = 1;
-                    }
-                }
-            }
-
-            if (due) {
-                ngx_int_t rc = ngx_http_auth_jwt_load_keys(r, cf, ctx, 1);
-
-                if (rc == NGX_AGAIN) {
-                    return NGX_AGAIN;
-                }
-                if (rc == NGX_ERROR) {
-                    return NGX_ERROR;
-                }
-            }
-        }
+    rc = ngx_http_auth_jwt_refresh_on_miss(r, cf, ctx,
+                                           nxe_jwx_token_kid(ctx->jwx_token),
+                                           0);
+    if (rc != NGX_OK) {
+        return rc;
     }
 
     if (!ctx->keys || ngx_http_auth_jwt_keystore_count(ctx->keys) == 0) {
