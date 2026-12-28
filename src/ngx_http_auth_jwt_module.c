@@ -1,6 +1,7 @@
 #include <ngx_config.h>
 #include <ngx_core.h>
 #include <ngx_http.h>
+#include <openssl/crypto.h>
 
 #include <nxe_jwx.h>
 #include <nxe_phase.h>
@@ -835,15 +836,20 @@ ngx_http_auth_jwt_key_import_file(ngx_pool_t *pool,
     n = ngx_read_fd(fd, contents.data, contents.len);
     ngx_close_file(fd);
 
-    if (n < 0 || (size_t) n != contents.len) {
+    if (n >= 0 && (size_t) n == contents.len) {
+        rc = ngx_http_auth_jwt_key_parse(pool, &contents, is_jwks, need,
+                                         &jwks, &enc);
+    }
+
+    /* the file may hold private or shared keys, and the parsed keys do not
+     * refer to this buffer */
+    OPENSSL_cleanse(contents.data, contents.len);
+
+    if (rc != 0) {
         return 1;
     }
 
-    if (ngx_http_auth_jwt_key_parse(pool, &contents, is_jwks, need, &jwks,
-                                    &enc) != 0)
-    {
-        return 1;
-    }
+    rc = 1;
 
     if (*keystore == NULL) {
         *keystore = ngx_http_auth_jwt_keystore_create(pool);
