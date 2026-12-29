@@ -42,7 +42,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Dependencies
 
-- Bumped the [nxe-jwx](https://github.com/kjdev/nxe-jwx) submodule from 0.5.0 to 0.7.0
+- Bumped the [nxe-jwx](https://github.com/kjdev/nxe-jwx) submodule from 0.5.0 to 0.8.0
   - Adds JWE decryption and stricter JWK parsing, which this module uses
 - Bumped the [nxe-json](https://github.com/kjdev/nxe-json) submodule from 0.5.0 to 0.6.0
   - Fixes crashes with a NULL pool and NUL-terminates the string copied by `nxe_json_object_get_string`
