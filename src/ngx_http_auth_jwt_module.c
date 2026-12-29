@@ -3663,7 +3663,9 @@ ngx_http_auth_jwt_validate_requirement(ngx_http_request_t *r,
 
 /*
  * With `jwx` the plaintext must be a claims set, which is parsed into it.
- * Token rejection is always NGX_DECLINED; NGX_ERROR is an internal failure.
+ * NGX_DECLINED means that no key decrypts the token, so that newer keys may
+ * help.  NGX_ABORT means that it was decrypted but the plaintext is refused,
+ * which no key changes.  NGX_ERROR is an internal failure.
  */
 static ngx_int_t
 ngx_http_auth_jwt_keystore_decrypt(ngx_http_auth_jwt_keystore_t *ks,
@@ -3733,6 +3735,12 @@ ngx_http_auth_jwt_open_encrypted(ngx_http_request_t *r,
 
     rc = ngx_http_auth_jwt_keystore_decrypt(ctx->keys, token, r->pool,
                                             &ctx->jwx_token, &plain);
+    if (rc == NGX_ABORT) {
+        ngx_log_error(NGX_LOG_INFO, r->connection->log, 0,
+                      "auth_jwt: rejected due to the decrypted payload is not"
+                      " a claims set");
+        return NGX_ERROR;
+    }
     if (rc != NGX_OK) {
         return rc;
     }
