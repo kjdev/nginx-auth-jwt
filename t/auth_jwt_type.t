@@ -283,7 +283,7 @@ GET /
 --- more_headers
 Authorization: Bearer eyJhbGciOiJkaXIiLCJlbmMiOiJBMjU2R0NNIiwia2lkIjoiZGlyMSJ9..cNZjr8TyFl5FNdaN.SDUUGGKSPo9yNI_DpeU-.Lfwyd4AnsuCv4Q6J6nFmjw
 --- error_code: 401
---- error_log: failed to decrypt jwe token
+--- error_log: rejected due to the decrypted payload is not a claims set
 --- log_level: info
 
 === encrypted: malformed token

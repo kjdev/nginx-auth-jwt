@@ -2318,16 +2318,61 @@ Authorization: Bearer eyJhbGciOiJkaXIiLCJlbmMiOiJBMjU2R0NNIiwia2lkIjoiZGlyMSJ9..
 --- grep_error_log_out eval
 "http subrequest \"/same_kid_enc.jwks?\"\nfailed to decrypt jwe token\nhttp subrequest \"/same_kid_enc.jwks?\"\nhttp subrequest \"/same_kid_enc.jwks?\"\nfailed to decrypt jwe token\n"
 
+=== refresh_on_miss with an incompatible file key of the same kid: warm up for the refresh interval
+--- http_config
+include $TEST_NGINX_CONF_DIR/authorized_server.conf;
+--- config
+recursive_error_pages off;
+# the key cache belongs to the level that declares it: both locations share it
+auth_jwt_key_file $TEST_NGINX_DATA_DIR/jwe/jwe_kw_dir1.jwks;
+auth_jwt_key_request /same_kid_enc.jwks;
+auth_jwt_key_cache 44s refresh_on_miss;
+location / {
+  error_page 401 /again;
+  auth_jwt "";
+  auth_jwt_type encrypted;
+  include $TEST_NGINX_CONF_DIR/authorized_proxy.conf;
+}
+location = /again {
+  auth_jwt "";
+  auth_jwt_type encrypted;
+  include $TEST_NGINX_CONF_DIR/authorized_proxy.conf;
+}
+location = /same_kid_enc.jwks {
+  internal;
+  if ($http_x_mode != new) { return 200 '{"keys":[{"kty":"oct","use":"enc","kid":"old","alg":"dir","k":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"}]}'; }
+  alias $TEST_NGINX_DATA_DIR/jwe/jwe.jwks;
+}
+--- log_level: debug
+--- grep_error_log eval: qr/http subrequest "[^"]+"|failed to decrypt jwe token/
+--- request
+GET /
+--- more_headers
+X-Mode: new
+Authorization: Bearer eyJhbGciOiJkaXIiLCJlbmMiOiJBMjU2R0NNIiwia2lkIjoiZGlyMSJ9..QVUtMuICdvyijtJo.NfavxxmHTHqPO5IRyCKslPQqlTc7oZL5-BsIXv11cEImkLsCnQ.EFsQJ_9JGnIB-dSaG1nkAA
+--- wait: 1.2
+--- error_code: 401
+--- grep_error_log_out eval
+"http subrequest \"/same_kid_enc.jwks?\"\nfailed to decrypt jwe token\nfailed to decrypt jwe token\n"
+
 === refresh_on_miss with an incompatible file key of the same kid: no refetch within the refresh interval
 --- http_config
 include $TEST_NGINX_CONF_DIR/authorized_server.conf;
 --- config
+recursive_error_pages off;
+# the key cache belongs to the level that declares it: both locations share it
+auth_jwt_key_file $TEST_NGINX_DATA_DIR/jwe/jwe_kw_dir1.jwks;
+auth_jwt_key_request /same_kid_enc.jwks;
+auth_jwt_key_cache 44s refresh_on_miss;
 location / {
+  error_page 401 /again;
   auth_jwt "";
   auth_jwt_type encrypted;
-  auth_jwt_key_file $TEST_NGINX_DATA_DIR/jwe/jwe_kw_dir1.jwks;
-  auth_jwt_key_request /same_kid_enc.jwks;
-  auth_jwt_key_cache 43s refresh_on_miss;
+  include $TEST_NGINX_CONF_DIR/authorized_proxy.conf;
+}
+location = /again {
+  auth_jwt "";
+  auth_jwt_type encrypted;
   include $TEST_NGINX_CONF_DIR/authorized_proxy.conf;
 }
 location = /same_kid_enc.jwks {
@@ -2344,4 +2389,55 @@ X-Mode: new
 Authorization: Bearer eyJhbGciOiJkaXIiLCJlbmMiOiJBMjU2R0NNIiwia2lkIjoiZGlyMSJ9..QVUtMuICdvyijtJo.NfavxxmHTHqPO5IRyCKslPQqlTc7oZL5-BsIXv11cEImkLsCnQ.EFsQJ_9JGnIB-dSaG1nkAA
 --- error_code: 401
 --- grep_error_log_out eval
-"http subrequest \"/same_kid_enc.jwks?\"\nfailed to decrypt jwe token\nhttp subrequest \"/same_kid_enc.jwks?\"\nhttp subrequest \"/same_kid_enc.jwks?\"\nfailed to decrypt jwe token\nfailed to decrypt jwe token\n"
+"http subrequest \"/same_kid_enc.jwks?\"\nfailed to decrypt jwe token\nfailed to decrypt jwe token\nhttp subrequest \"/same_kid_enc.jwks?\"\nfailed to decrypt jwe token\nfailed to decrypt jwe token\n"
+
+=== refresh_on_miss with a decrypted payload that is not a claims set: warm up
+--- http_config
+include $TEST_NGINX_CONF_DIR/authorized_server.conf;
+--- config
+location / {
+  auth_jwt "";
+  auth_jwt_type encrypted;
+  auth_jwt_key_request /rejected_payload_enc.jwks;
+  auth_jwt_key_cache 45s refresh_on_miss;
+  include $TEST_NGINX_CONF_DIR/authorized_proxy.conf;
+}
+location = /rejected_payload_enc.jwks {
+  internal;
+  alias $TEST_NGINX_DATA_DIR/jwe/jwe.jwks;
+}
+--- log_level: debug
+--- grep_error_log eval: qr/http subrequest "[^"]+"|rejected due to the decrypted payload is not a claims set/
+--- request
+GET /
+--- more_headers
+Authorization: Bearer eyJhbGciOiJkaXIiLCJlbmMiOiJBMjU2R0NNIiwia2lkIjoiZGlyMSJ9..AAECAwQFBgcICQoL.O5v9.Ar2kD-RCD-Ax8MYAW72S5w
+--- wait: 1.2
+--- error_code: 401
+--- grep_error_log_out eval
+"http subrequest \"/rejected_payload_enc.jwks?\"\nrejected due to the decrypted payload is not a claims set\n"
+
+=== refresh_on_miss with a decrypted payload that is not a claims set: no refetch
+--- http_config
+include $TEST_NGINX_CONF_DIR/authorized_server.conf;
+--- config
+location / {
+  auth_jwt "";
+  auth_jwt_type encrypted;
+  auth_jwt_key_request /rejected_payload_enc.jwks;
+  auth_jwt_key_cache 45s refresh_on_miss;
+  include $TEST_NGINX_CONF_DIR/authorized_proxy.conf;
+}
+location = /rejected_payload_enc.jwks {
+  internal;
+  alias $TEST_NGINX_DATA_DIR/jwe/jwe.jwks;
+}
+--- log_level: debug
+--- grep_error_log eval: qr/http subrequest "[^"]+"|rejected due to the decrypted payload is not a claims set/
+--- request
+GET /
+--- more_headers
+Authorization: Bearer eyJhbGciOiJkaXIiLCJlbmMiOiJBMjU2R0NNIiwia2lkIjoiZGlyMSIsImN0eSI6IkpXVCJ9..CwoJCAcGBQQDAgEA.84-1vQVYB9Y41lM.b-pZGWLwmEsHudK97y-UEw
+--- error_code: 401
+--- grep_error_log_out eval
+"http subrequest \"/rejected_payload_enc.jwks?\"\nrejected due to the decrypted payload is not a claims set\nrejected due to the decrypted payload is not a claims set\n"
