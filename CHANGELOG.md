@@ -5,6 +5,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.17.0] - 2026-12-29
+
 ### Added
 
 - Add the `auth_jwt_type signed|encrypted|nested` directive and the `$jwt_payload` variable, compatible with NGINX Plus, to support JWE
