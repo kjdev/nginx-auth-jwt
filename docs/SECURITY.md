@@ -213,7 +213,7 @@ A revocation list with `reload=` is monitored by each worker independently.
 
 ## Known Limitations
 
-- **Cost of loading decryption keys**: a variable `auth_jwt_key_file` and an uncached `auth_jwt_key_request` load, parse and check the private keys on every request, even for unauthenticated tokens. Use a static `auth_jwt_key_file` or [auth_jwt_key_cache](DIRECTIVES.md#auth_jwt_key_cache), and limit the request rate with `limit_req` as needed.
+- **Cost of loading decryption keys**: a variable `auth_jwt_key_file` and an uncached `auth_jwt_key_request` load, parse and check the private keys on every request, even for unauthenticated tokens. Use a static `auth_jwt_key_file` or [auth_jwt_key_cache](DIRECTIVES.md#auth_jwt_key_cache), and limit the request rate with `limit_req` as needed. `limit_req` can limit these requests only with `auth_jwt_phase access` (the default); with `preaccess`, authentication runs before `limit_req`, so rejected requests are not limited.
 - **Nested subrequest key fetching**: `auth_jwt_key_request` cannot be used when the module runs inside a subrequest. Use `auth_jwt_phase preaccess` or `auth_jwt_key_file` in these scenarios.
 
 ## Related Documentation
